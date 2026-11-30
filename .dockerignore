@@ -1,0 +1,12 @@
+.env
+users/
+state/
+skeleton/
+modules/
+.modules-src/
+app/
+check_code/
+tests/
+.git/
+**/__pycache__/
+*.py[cod]

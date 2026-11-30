@@ -1,0 +1,13 @@
+.env
+.oci-capacity.env
+*.py[cod]
+users/**
+state/**
+/skeleton/
+/modules/
+__pycache__/
+.trash/
+.venv/
+/.modules-src/
+/modules.sources.json
+/local/

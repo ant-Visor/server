@@ -1,0 +1,121 @@
+services:
+  worker-image:
+    image: ${WORKER_IMAGE:-ub-worker:local}
+    build:
+      context: .
+      dockerfile: worker.Dockerfile
+      additional_contexts:
+        skeleton: ${SKELETON_DIR:-./skeleton}
+    command: ["python", "-c", "print('UB worker image ready')"]
+    restart: "no"
+
+  # Local run of skeleton without the control plane (emulates a single-user Termux install).
+  # First login (interactive):  docker compose --profile local run --rm local-ub
+  local-ub:
+    profiles: ["local"]
+    image: ${WORKER_IMAGE:-ub-worker:local}
+    pull_policy: never
+    user: "${LOCAL_UID:-10001}:${LOCAL_GID:-10001}"
+    stdin_open: true
+    tty: true
+    restart: "no"
+    environment:
+      UB_READY_FILE: /tmp/ub-ready
+    tmpfs:
+      - /tmp:mode=1777
+    volumes:
+      - type: bind
+        source: ${SKELETON_DIR:-./skeleton}
+        target: /app/skeleton
+        read_only: true
+      - ./local/data:/app/skeleton/data
+      - ./local/modules:/app/skeleton/modules
+
+  check-code:
+    profiles: ["check-code"]
+    image: ${WORKER_IMAGE:-ub-worker:local}
+    pull_policy: never
+    working_dir: /tmp
+    command: ["python", "-u", "/opt/check-code/cc.py"]
+    stdin_open: true
+    tty: true
+    restart: "no"
+    healthcheck:
+      disable: true
+    environment:
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
+    volumes:
+      - type: bind
+        source: ./check_code/cc.py
+        target: /opt/check-code/cc.py
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:mode=1777
+
+  web:
+    build:
+      context: .
+      dockerfile: control.Dockerfile
+    env_file: .env
+    environment:
+      USERS_DIR: /srv/ub/users
+      CATALOG_DIR: /opt/ub-module-catalog
+      SERVER_MODULE_ALLOWLIST: ${SERVER_MODULE_ALLOWLIST:-base,spaceTW}
+      ORCHESTRATOR_URL: http://orchestrator:8090
+    volumes:
+      - ./app:/app/app:ro
+      - ./users:/srv/ub/users
+      - ./state:/srv/ub/state
+      - ${MODULES_DIR:-./modules}:/opt/ub-module-catalog:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-S", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  bot:
+    build:
+      context: .
+      dockerfile: control.Dockerfile
+    command: ["python", "-m", "app.bot"]
+    env_file: .env
+    volumes:
+      - ./app:/app/app:ro
+    restart: unless-stopped
+
+  orchestrator:
+    build:
+      context: .
+      dockerfile: orchestrator.Dockerfile
+    env_file: .env
+    environment:
+      USERS_DIR: /srv/ub/users
+      CATALOG_DIR: /opt/ub-module-catalog
+      SERVER_MODULE_ALLOWLIST: ${SERVER_MODULE_ALLOWLIST:-base,spaceTW}
+    volumes:
+      - ./app:/app/app:ro
+      - ./users:/srv/ub/users
+      - ${MODULES_DIR:-./modules}:/opt/ub-module-catalog:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      worker-image:
+        condition: service_completed_successfully
+    expose:
+      - "8090"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-S", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

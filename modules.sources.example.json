@@ -1,0 +1,9 @@
+{
+  "sources": [
+    {
+      "name": "modules",
+      "url": "git@github-modules:ant-Visor/modules.git",
+      "ref": "main"
+    }
+  ]
+}
