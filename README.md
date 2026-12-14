@@ -25,7 +25,7 @@ Fill these values in `.env`:
 - `SKELETON_DIR`, `MODULES_DIR`: paths used by Compose itself (default `./skeleton`, `./modules`).
 - `ORCHESTRATOR_TOKEN`: replace the development value with a long random secret.
 
-The Compose stack binds the web/API to `127.0.0.1:8080` only. TLS is not part of this project: it is handled per server by the separate `caddy` repository (https://github.com/ant-Visor/caddy: automatic Let's Encrypt, your own certificate files, or an nginx example). Set `WEBAPP_URL` to the public HTTPS URL and restart the bot service. For local development, a temporary HTTPS tunnel can forward to port 8080.
+The Compose stack binds the web/API to `127.0.0.1:8080` only. TLS is not part of this project: it is handled per server by the separate `caddy` repository (https://github.com/ant-Visor/caddy: clean install gets Let's Encrypt automatically; existing certificates and nginx are covered separately). Set `WEBAPP_URL` to the public HTTPS URL and restart the bot service. For local development, a temporary HTTPS tunnel can forward to port 8080.
 
 ## Run
 
