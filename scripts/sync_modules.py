@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Build the server module catalog from a list of git repositories.
 
-Each source repository holds releases as <module-id>/<semver>/{module.json,__init__.py,...}.
-Sources are cloned/updated into --src-dir and the releases are merged into --catalog-dir,
+Each source repository is either a collection of releases,
+<module-id>/<semver>/{module.json,__init__.py,...}, or a single module (module.json and
+__init__.py in the repo root); then the module id is the source name and the version comes
+from module.json. Sources are cloned/updated into --src-dir and the releases are merged into --catalog-dir,
 which is the directory Compose mounts into web/orchestrator (MODULES_DIR).
 
 Which catalog modules users may actually pick is still decided by SERVER_MODULE_ALLOWLIST.
@@ -24,6 +26,9 @@ from pathlib import Path
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 VERSION_RE = re.compile(r"v?\d+\.\d+\.\d+")
 IGNORED_NAMES = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".git")
+ROOT_IGNORED_NAMES = shutil.ignore_patterns(
+  "__pycache__", "*.pyc", "*.pyo", ".git", ".gitignore", "README*", "tests",
+)
 
 
 class SyncError(Exception):
@@ -75,8 +80,23 @@ def update_source(source: dict, src_dir: Path) -> Path:
   return target
 
 
-def collect_releases(repo: Path) -> dict[tuple[str, str], Path]:
+def collect_single_module(repo: Path, module_id: str) -> dict[tuple[str, str], Path]:
+  """A repo that is itself one module: module.json and __init__.py in the root, id = source name."""
+  try:
+    version = str(json.loads((repo / "module.json").read_text(encoding="utf-8")).get("version", ""))
+  except (OSError, json.JSONDecodeError):
+    raise SyncError(f"{module_id}: unreadable module.json") from None
+  if not VERSION_RE.fullmatch(version):
+    raise SyncError(f"{module_id}: module.json needs a semantic 'version', got {version!r}")
+  return {(module_id, version.removeprefix("v")): repo}
+
+
+def collect_releases(repo: Path, source_name: str = "") -> dict[tuple[str, str], Path]:
   """Return {(module_id, version): release_dir} for valid releases in one repo."""
+  if (repo / "module.json").is_file() and (repo / "__init__.py").is_file():
+    if not NAME_RE.fullmatch(source_name):
+      raise SyncError(f"Invalid module id: {source_name!r}")
+    return collect_single_module(repo, source_name)
   releases = {}
   for module_dir in sorted(repo.iterdir()):
     if not module_dir.is_dir() or not NAME_RE.fullmatch(module_dir.name):
@@ -102,7 +122,7 @@ def collect_releases(repo: Path) -> dict[tuple[str, str], Path]:
 def merge_sources(repos: dict[str, Path]) -> dict[tuple[str, str], tuple[str, Path]]:
   merged: dict[tuple[str, str], tuple[str, Path]] = {}
   for source_name, repo in repos.items():
-    for key, release_dir in collect_releases(repo).items():
+    for key, release_dir in collect_releases(repo, source_name).items():
       if key in merged:
         raise SyncError(f"{key[0]}@{key[1]} is provided by both '{merged[key][0]}' and '{source_name}'")
       merged[key] = (source_name, release_dir)
@@ -130,7 +150,7 @@ def sync_catalog(merged: dict[tuple[str, str], tuple[str, Path]], catalog_dir: P
     target = catalog_dir / module_id / version
     if target.exists():
       shutil.rmtree(target)
-    shutil.copytree(release_dir, target, ignore=IGNORED_NAMES)
+    shutil.copytree(release_dir, target, ignore=ROOT_IGNORED_NAMES if (release_dir / ".git").exists() else IGNORED_NAMES)
     print(f"synced {module_id}@{version} from {source_name}")
 
 

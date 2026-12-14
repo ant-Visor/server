@@ -99,6 +99,38 @@ class SyncModulesTests(unittest.TestCase):
     self.assertFalse((self.root / "catalog" / "bad").exists())
     self.assertTrue((self.root / "catalog" / "base").is_dir())
 
+  def test_single_module_repo_uses_source_name_and_manifest_version(self):
+    a = make_repo(self.root, "a", {"base": "1.0.0"})
+    solo = self.root / "solo"
+    solo.mkdir()
+    git(solo, "init", "-q", "-b", "main")
+    (solo / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+    (solo / "module.json").write_text(json.dumps({"version": "2.3.4"}), encoding="utf-8")
+    (solo / "README.md").write_text("docs\n", encoding="utf-8")
+    (solo / ".gitignore").write_text("*.db\n", encoding="utf-8")
+    (solo / "tests").mkdir()
+    (solo / "tests" / "test_x.py").write_text("", encoding="utf-8")
+    commit_all(solo, "init")
+    code = self.run_sync([
+      {"name": "a", "url": str(a), "ref": "main"},
+      {"name": "spaceTW", "url": str(solo), "ref": "main"},
+    ])
+    self.assertEqual(code, 0)
+    release = self.root / "catalog" / "spaceTW" / "2.3.4"
+    self.assertTrue((release / "__init__.py").is_file())
+    self.assertTrue((release / "module.json").is_file())
+    for name in ("README.md", ".gitignore", "tests", ".git"):
+      self.assertFalse((release / name).exists(), name)
+
+  def test_single_module_repo_without_semver_fails(self):
+    solo = self.root / "solo"
+    solo.mkdir()
+    git(solo, "init", "-q", "-b", "main")
+    (solo / "__init__.py").write_text("", encoding="utf-8")
+    (solo / "module.json").write_text(json.dumps({"version": "latest"}), encoding="utf-8")
+    commit_all(solo, "init")
+    self.assertEqual(self.run_sync([{"name": "solo", "url": str(solo), "ref": "main"}]), 1)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -4,7 +4,8 @@
 users/**
 state/**
 /skeleton/
-/modules/
+/modules/*
+!/modules/.gitignore
 __pycache__/
 .trash/
 .venv/
