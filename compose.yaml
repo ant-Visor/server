@@ -1,13 +1,4 @@
 services:
-  worker-image:
-    image: ${WORKER_IMAGE:-ub-worker:local}
-    build:
-      context: .
-      dockerfile: worker.Dockerfile
-      additional_contexts:
-        skeleton: ${SKELETON_DIR:-./skeleton}
-    command: ["python", "-c", "print('UB worker image ready')"]
-    restart: "no"
 
   # Local run of skeleton without the control plane (emulates a single-user Termux install).
   # First login (interactive):  docker compose --profile local run --rm local-ub
@@ -31,6 +22,7 @@ services:
       - ./local/data:/app/skeleton/data
       - ./local/modules:/app/skeleton/modules
 
+  # Test send Telegram code
   check-code:
     profiles: ["check-code"]
     image: ${WORKER_IMAGE:-ub-worker:local}
@@ -54,6 +46,16 @@ services:
           create_host_path: false
     tmpfs:
       - /tmp:mode=1777
+
+  worker-image:
+    image: ${WORKER_IMAGE:-ub-worker:local}
+    build:
+      context: .
+      dockerfile: worker.Dockerfile
+      additional_contexts:
+        skeleton: ${SKELETON_DIR:-./skeleton}
+    command: ["python", "-c", "print('UB worker image ready')"]
+    restart: "no"
 
   web:
     build:
