@@ -18,47 +18,46 @@ TLS is not part of this project: it is handled by the separate [caddy](https://g
 ```text
 server/                 the server repository
 ├── skeleton/           skeleton clone (git, ignored by server)
-├── modules/            module catalog, built by scripts/sync_modules.py
-├── .modules-src/       clones of module sources (internal)
+├── modules/            modules directory: module repositories are cloned into it
+│   ├── base/1.0.0/
+│   └── spaceTW/1.0.0/
 ├── users/<id>/         per-user data: data/ (session) and modules/
 ├── state/              control-plane database
-├── .env                settings (not in git)
-└── modules.sources.json  list of module repositories (not in git)
+└── .env                settings (not in git)
 ```
 
 Code is not baked into images: `skeleton` and `app/` are bind-mounted, the worker image only holds Python and dependencies. The image is rebuilt only when `skeleton/requirements.txt` changes.
 
 ## Install
 
-Requires `git`, `python3`, Docker with compose and a domain with HTTPS (see caddy).
+Requires `git`, Docker with compose and a domain with HTTPS (see caddy).
 
 ```sh
 git clone https://github.com/ant-Visor/server.git
 cd server
-./install.sh
-```
-
-The script clones `skeleton`, creates `.env` (absolute `HOST_USERS_DIR`, `HOST_SKELETON_DIR` and a random `ORCHESTRATOR_TOKEN` are filled in), creates `modules.sources.json` and builds the `modules/` catalog. It is safe to run again.
-
-Then fill in `.env` (`BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `WEBAPP_URL`) and start:
-
-```sh
+git clone https://github.com/ant-Visor/skeleton.git skeleton
+cd modules
+git clone https://github.com/ant-Visor/base.git
+git clone git@github-spacetw:ant-Visor/spaceTW.git      # private, needs a deploy key
+cd ..
+cp .env.example .env
+sed -i "s|/srv/ub/server|$PWD|" .env    # absolute HOST_USERS_DIR and HOST_SKELETON_DIR
+vim .env                                # BOT_TOKEN, TELEGRAM_API_ID, TELEGRAM_API_HASH, WEBAPP_URL, ORCHESTRATOR_TOKEN
 docker compose up -d --build
 curl -fsS https://<domain>/health
 ```
 
 Web listens on `127.0.0.1:8080` only; Caddy exposes it. After changing `WEBAPP_URL`, send the bot a new `/start`.
 
-### Module sources
+### Modules
 
-`modules.sources.json` lists the repositories the catalog is built from. By default:
+A module is its own repository cloned into `modules/`. It contains version directories:
 
-- `modules`: public, base modules, over https.
-- `spaceTW`: private, over ssh. It needs a deploy key (GitHub: repository Settings -> Deploy keys) and an ssh alias `github-spacetw` (see the Russian README for the exact commands). Remove the entry if you do not need `spaceTW`.
+```text
+modules/<id>/<semver>/__init__.py   (and the module's other .py files)
+```
 
-A source is either a collection repository (`<id>/<semver>/{module.json,__init__.py}`) or a single-module repository (`module.json` and `__init__.py` in the root; the module id is the source `name`).
-
-`SERVER_MODULE_ALLOWLIST` in `.env` (default `base,spaceTW`) decides what users see, not what is in the catalog.
+The list offered to users is simply the content of `modules/`: any directory with a version directory and `__init__.py` appears in the Mini App, and the user gets the highest version. `base` is required and always added. To remove a module, delete its directory. Access to private repositories (for example a deploy key plus an ssh alias `github-spacetw` for `spaceTW`) is set up by you.
 
 ## Update
 
@@ -66,7 +65,7 @@ A source is either a collection repository (`<id>/<semver>/{module.json,__init__
 ./update.sh
 ```
 
-Runs `git pull` for server and skeleton, rebuilds the catalog, rebuilds images (cached unless dependencies changed) and restarts the control services. It does not touch user workers: they keep the previous code until the user updates. To restart all workers: `docker restart $(docker ps -q --filter label=ub.managed=true)`.
+Runs `git pull --ff-only` in server, skeleton and every repository in `modules/`, rebuilds images (cached unless dependencies changed) and restarts `web`, `bot`, `orchestrator`. It does not touch user workers: they keep the previous code until the user updates. To restart all workers: `docker restart $(docker ps -q --filter label=ub.managed=true)`.
 
 ## Storage
 
@@ -75,7 +74,7 @@ users/<telegram_id>/data/            Telethon session, api credentials
 users/<telegram_id>/modules/<id>/    module source and its data (config, state, DB)
 ```
 
-A worker sees only its own two directories; the rest of its filesystem is read-only. On registration the orchestrator copies the `.py` files of the selected modules from the catalog into the user's directory. Installed versions are not updated automatically and are recorded in `data/installed-modules.json`.
+A worker sees only its own two directories; the rest of its filesystem is read-only. On registration the orchestrator copies the `.py` files of the highest version of each selected module from `modules/` into the user's directory. Installed versions are not updated automatically and are recorded in `data/installed-modules.json`.
 
 ## Reinstall
 
@@ -85,10 +84,9 @@ Workers are created by the orchestrator, not compose, so remove them separately:
 mkdir -p ../backup && cp -a users state .env ../backup/
 docker compose down
 docker rm -f $(docker ps -aq --filter label=ub.managed=true)
-cd .. && rm -rf server && git clone https://github.com/ant-Visor/server.git && cd server
-./install.sh
-cp -a ../backup/users ../backup/state . && cp ../backup/.env .   # skip for a clean install
-docker compose up -d --build
+cd .. && rm -rf server
+# then install again (see above); to keep the data:
+cp -a ../backup/users ../backup/state . && cp ../backup/.env .
 ```
 
 Users register again after a reinstall.

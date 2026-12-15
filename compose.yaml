@@ -63,7 +63,6 @@ services:
     environment:
       USERS_DIR: /srv/ub/users
       CATALOG_DIR: /opt/ub-module-catalog
-      SERVER_MODULE_ALLOWLIST: ${SERVER_MODULE_ALLOWLIST:-base,spaceTW}
       ORCHESTRATOR_URL: http://orchestrator:8090
     volumes:
       - ./app:/app/app:ro
@@ -101,7 +100,6 @@ services:
     environment:
       USERS_DIR: /srv/ub/users
       CATALOG_DIR: /opt/ub-module-catalog
-      SERVER_MODULE_ALLOWLIST: ${SERVER_MODULE_ALLOWLIST:-base,spaceTW}
     volumes:
       - ./app:/app/app:ro
       - ./users:/srv/ub/users

@@ -49,7 +49,7 @@ class AuthManager:
     phone = phone.strip().removeprefix("+")
     if not phone.isascii() or not phone.isdecimal() or not 8 <= len(phone) <= 15:
       raise ValueError("Введите номер с кодом страны, например 380501234567 или +380501234567")
-    modules = validate_selection(self.settings.catalog_dir, modules, self.settings.allowed_modules)
+    modules = validate_selection(self.settings.catalog_dir, modules)
     try:
       device_options = device_client_options(self.settings.device_profile)
     except ValueError as exc:

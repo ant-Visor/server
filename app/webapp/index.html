@@ -118,12 +118,12 @@
           checkbox.type = "checkbox";
           checkbox.name = "module";
           checkbox.value = module.id;
-          checkbox.checked = module.required || module.id === "spaceTW";
+          checkbox.checked = module.required;
           checkbox.disabled = module.required;
           const label = document.createElement("label");
           label.append(document.createTextNode(module.name));
           const description = document.createElement("small");
-          description.textContent = `${module.description} · v${module.version}`;
+          description.textContent = `v${module.version}`;
           label.append(description);
           row.append(checkbox, label);
           root.append(row);

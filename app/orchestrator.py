@@ -24,9 +24,6 @@ host_users_dir = os.getenv("HOST_USERS_DIR", "").rstrip("/\\")
 host_skeleton_dir = os.getenv("HOST_SKELETON_DIR", "").rstrip("/\\")
 image_name = os.getenv("WORKER_IMAGE", "ub-worker:local")
 api_token = os.getenv("ORCHESTRATOR_TOKEN", "")
-allowed_modules = frozenset(
-  item.strip() for item in os.getenv("SERVER_MODULE_ALLOWLIST", "base,spaceTW").split(",") if item.strip()
-)
 docker_client = docker.from_env()
 
 
@@ -64,8 +61,8 @@ def prepare_user(telegram_id: int, selected_modules: list[str]) -> Path:
   if not is_absolute_host_path(host_users_dir):
     raise ValueError("HOST_USERS_DIR must be an absolute path on the Docker host")
 
-  validated = validate_selection(catalog_dir, selected_modules, allowed_modules)
-  versions = {module["id"]: module["version"] for module in list_modules(catalog_dir, allowed_modules)}
+  validated = validate_selection(catalog_dir, selected_modules)
+  versions = {module["id"]: module["release"] for module in list_modules(catalog_dir)}
   user_path = users_dir / user_id
   data_dir = user_path / "data"
   modules_dir = user_path / "modules"
@@ -112,7 +109,7 @@ def health() -> dict:
 def start_user(telegram_id: int, request: StartRequest, authorization: str | None = Header(default=None)) -> dict:
   require_token(authorization)
   try:
-    validated = validate_selection(catalog_dir, request.modules, allowed_modules)
+    validated = validate_selection(catalog_dir, request.modules)
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -66,14 +66,14 @@ async def index() -> FileResponse:
 @app.get("/api/modules")
 async def modules(init_data: Annotated[str, Header(alias="X-Telegram-Init-Data")]) -> list[dict]:
   _telegram_user(init_data)
-  return list_modules(settings.catalog_dir, settings.allowed_modules)
+  return list_modules(settings.catalog_dir)
 
 
 @app.post("/api/auth/start")
 async def auth_start(request: AuthStart) -> dict:
   telegram_id = _telegram_user(request.init_data)
   try:
-    selected = validate_selection(settings.catalog_dir, request.modules, settings.allowed_modules)
+    selected = validate_selection(settings.catalog_dir, request.modules)
     return await auth_manager.start(telegram_id, request.phone, selected)
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -9,6 +9,4 @@ state/**
 __pycache__/
 .trash/
 .venv/
-/.modules-src/
-/modules.sources.json
 /local/

@@ -1,15 +1,16 @@
 #!/bin/sh
-# Обновление server, skeleton и каталога модулей. Воркеры пользователей не перезапускаются.
+# Обновление server, skeleton и модулей (git pull). Воркеры пользователей не перезапускаются.
 set -eu
 cd "$(dirname "$0")"
 
 main() {
-  PYTHON=${PYTHON:-python3}
   before=$(git rev-parse HEAD)
-
   git pull --ff-only
-  git -C skeleton pull --ff-only
-  "$PYTHON" scripts/sync_modules.py
+
+  for repo in skeleton modules/*/; do
+    [ -d "$repo/.git" ] || continue
+    git -C "$repo" pull --ff-only || echo "не обновлён: $repo" >&2
+  done
 
   # образ пересобирается только при изменении skeleton/requirements.txt, иначе берётся кэш
   docker compose build worker-image
@@ -19,7 +20,7 @@ main() {
     docker compose restart web bot orchestrator
   fi
 
-  echo "Готово. Запущенные воркеры работают на прежнем коде skeleton и модулей: пользователи обновляют их сами."
+  echo "Готово. Запущенные воркеры работают на прежнем коде: пользователи обновляют его сами."
 }
 
 main "$@"

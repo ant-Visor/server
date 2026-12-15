@@ -13,7 +13,6 @@ class Settings:
   webapp_url: str
   users_dir: Path
   catalog_dir: Path
-  allowed_modules: frozenset[str]
   control_db: Path
   orchestrator_url: str
   orchestrator_token: str
@@ -29,9 +28,6 @@ def load_settings() -> Settings:
     webapp_url=os.getenv("WEBAPP_URL", "").strip().rstrip("/"),
     users_dir=Path(os.getenv("USERS_DIR", "/srv/ub/users")),
     catalog_dir=Path(os.getenv("CATALOG_DIR", "/opt/ub-module-catalog")),
-    allowed_modules=frozenset(
-      item.strip() for item in os.getenv("SERVER_MODULE_ALLOWLIST", "base,spaceTW").split(",") if item.strip()
-    ),
     control_db=Path(os.getenv("CONTROL_DB", "/srv/ub/state/control.sqlite3")),
     orchestrator_url=os.getenv("ORCHESTRATOR_URL", "http://orchestrator:8090").rstrip("/"),
     orchestrator_token=os.getenv("ORCHESTRATOR_TOKEN", ""),
