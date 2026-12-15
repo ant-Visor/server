@@ -40,9 +40,9 @@ cd modules
 git clone https://github.com/ant-Visor/base.git
 git clone git@github-spacetw:ant-Visor/spaceTW.git      # приватный, нужен deploy key
 cd ..
-cp .env.example .env
-sed -i "s|/srv/ub/server|$PWD|" .env    # абсолютные HOST_USERS_DIR и HOST_SKELETON_DIR
-vim .env                                # BOT_TOKEN, TELEGRAM_API_ID, TELEGRAM_API_HASH, WEBAPP_URL, ORCHESTRATOR_TOKEN
+# создаёт .env: абсолютные HOST_*, случайный ORCHESTRATOR_TOKEN (один раз: повтор затрёт .env)
+OTOKEN=$(LC_ALL=C tr -cd '[:alnum:]' < /dev/urandom | head -c 32); < .env.example sed "s|/srv/ub/server|$PWD|; s|replace-with-a-long-random-value|$OTOKEN|" > .env
+vim .env   # BOT_TOKEN, TELEGRAM_API_ID, TELEGRAM_API_HASH, WEBAPP_URL
 docker compose up -d --build
 curl -fsS https://<домен>/health
 ```
