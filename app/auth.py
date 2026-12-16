@@ -17,7 +17,7 @@ from telethon.errors import (
 )
 
 from .catalog import validate_selection
-from .device_profiles import device_client_options
+from .device_profiles import DEFAULT_DEVICE, DEFAULT_LANGUAGE, device_client_options, device_config
 from .orchestrator_client import OrchestratorClient
 from .settings import Settings
 from .storage import UserStore
@@ -31,6 +31,7 @@ class PendingLogin:
   phone: str
   phone_code_hash: str
   modules: list[str]
+  device: dict
   expires_at: float
   needs_password: bool = False
 
@@ -43,18 +44,17 @@ class AuthManager:
     self.pending: dict[int, PendingLogin] = {}
     self.lock = asyncio.Lock()
 
-  async def start(self, telegram_id: int, phone: str, modules: list[str]) -> dict:
+  async def start(
+    self, telegram_id: int, phone: str, modules: list[str],
+    device: str = DEFAULT_DEVICE, language: str = DEFAULT_LANGUAGE,
+  ) -> dict:
     if not self.settings.api_id or not self.settings.api_hash:
       raise RuntimeError("Server TELEGRAM_API_ID and TELEGRAM_API_HASH are not configured")
     phone = phone.strip().removeprefix("+")
     if not phone.isascii() or not phone.isdecimal() or not 8 <= len(phone) <= 15:
       raise ValueError("Введите номер с кодом страны, например 380501234567 или +380501234567")
     modules = validate_selection(self.settings.catalog_dir, modules)
-    try:
-      device_options = device_client_options(self.settings.device_profile)
-    except ValueError as exc:
-      logger.error("Invalid server Telegram device profile configuration: %s", exc)
-      raise RuntimeError("Профиль устройства для авторизации не настроен") from None
+    device_options = device_client_options(device, language)
 
     async with self.lock:
       await self._expire_pending()
@@ -91,11 +91,12 @@ class AuthManager:
         phone=phone,
         phone_code_hash=sent_code.phone_code_hash,
         modules=modules,
+        device=device_config(device, language),
         expires_at=time.monotonic() + 600,
       )
     delivery = type(sent_code.type).__name__
     logging.getLogger("uvicorn.error.ub.auth").info(
-      "Telegram accepted login code request; profile=%s delivery=%s", self.settings.device_profile, delivery
+      "Telegram accepted login code request; device=%s lang=%s delivery=%s", device, language, delivery
     )
     hints = {
       "SentCodeTypeApp": "Проверьте служебный чат Telegram в приложении, где этот аккаунт уже открыт.",
@@ -172,6 +173,7 @@ class AuthManager:
     config_tmp.write_text(json.dumps({
       "api_id": self.settings.api_id,
       "api_hash": self.settings.api_hash,
+      "device": pending.device,
     }, indent=2), encoding="utf-8")
     config_tmp.chmod(0o600)
     os.replace(config_tmp, config_path)

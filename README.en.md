@@ -67,6 +67,12 @@ The list offered to users is simply the content of `modules/`: any directory wit
 
 Runs `git pull --ff-only` in server, skeleton and every repository in `modules/`, rebuilds images (cached unless dependencies changed) and restarts `web`, `bot`, `orchestrator`. It does not touch user workers: they keep the previous code until the user updates. To restart all workers: `docker restart $(docker ps -q --filter label=ub.managed=true)`.
 
+## Device and language
+
+On the phone-number page the user picks a device type (Userbot by default, PC, laptop, iPhone, Android, tablet), a model and a language (`ru` by default, `en`). The catalog of 39 devices with consistent values (model, OS version, app version) lives in `app/device_profiles.py`.
+
+The choice is saved in `users/<id>/data/config.json` (`device` block) and `skeleton` uses it on every worker connection, so the device in Telegram's session list matches the choice. Without a `device` block skeleton connects as `Userbot`.
+
 ## Storage
 
 ```text
@@ -116,7 +122,7 @@ Interactive login check inside a container (no `-d`, no `-T`):
 docker compose --profile check-code run --rm --no-deps check-code
 ```
 
-The device profile used for login is `TELEGRAM_DEVICE_PROFILE` (`app/device_profiles.py`).
+The device used at login is chosen by the user (see above). Check it first: the `web` log prints `device=<id> lang=<language> delivery=<delivery type>`.
 
 ## Limitations
 

@@ -17,8 +17,8 @@
     .card { background: #141c30; border: 1px solid #26334e; border-radius: 18px; padding: 20px; margin-top: 14px; }
     .card h2 { font-size: 16px; margin: 0 0 14px; }
     label { display: block; font-size: 13px; color: #b8c4dc; margin: 14px 0 7px; }
-    input { width: 100%; border: 1px solid #394865; background: #0d1425; color: #fff; border-radius: 11px; padding: 13px 14px; font: inherit; outline: none; }
-    input:focus { border-color: #85a9ff; box-shadow: 0 0 0 3px #5785ff24; }
+    input, select { width: 100%; border: 1px solid #394865; background: #0d1425; color: #fff; border-radius: 11px; padding: 13px 14px; font: inherit; outline: none; }
+    input:focus, select:focus { border-color: #85a9ff; box-shadow: 0 0 0 3px #5785ff24; }
     button { border: 0; background: #9ab7ff; color: #111a2b; border-radius: 11px; padding: 13px 16px; font: inherit; font-weight: 700; width: 100%; margin-top: 16px; }
     button:disabled { opacity: .55; }
     .module { display: flex; gap: 10px; align-items: flex-start; padding: 11px 0; border-bottom: 1px solid #26334e; }
@@ -44,6 +44,12 @@
       <div id="modules"><div class="hint">Загружаю каталог модулей…</div></div>
       <label for="phone">Телефон Telegram с кодом страны (с + или без)</label>
       <input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="380501234567">
+      <label for="device-type">Устройство для входа</label>
+      <select id="device-type"></select>
+      <label for="device">Модель</label>
+      <select id="device"></select>
+      <label for="language">Язык</label>
+      <select id="language"></select>
       <button id="send-code" disabled>Запросить код</button>
       <div id="code-step" hidden>
         <label for="code">Код из Telegram</label>
@@ -135,12 +141,46 @@
       }
     }
 
+    let deviceTypes = [];
+
+    function fillOptions(select, items, selected) {
+      select.replaceChildren(...items.map(item => {
+        const option = document.createElement("option");
+        option.value = item.id;
+        option.textContent = item.label;
+        option.selected = item.id === selected;
+        return option;
+      }));
+    }
+
+    function fillDevices(selected) {
+      const type = deviceTypes.find(item => item.id === document.querySelector("#device-type").value);
+      fillOptions(document.querySelector("#device"), type ? type.devices : [], selected);
+    }
+
+    async function loadDevices() {
+      const response = await fetch("/api/devices", { headers: { "X-Telegram-Init-Data": initData } });
+      const catalog = await readResponse(response);
+      deviceTypes = catalog.types;
+      const current = deviceTypes.find(type => type.devices.some(device => device.id === catalog.default.device));
+      fillOptions(document.querySelector("#device-type"), deviceTypes, current?.id);
+      fillDevices(catalog.default.device);
+      fillOptions(document.querySelector("#language"), catalog.languages, catalog.default.language);
+    }
+
+    document.querySelector("#device-type").addEventListener("change", () => fillDevices());
+
     sendButton.addEventListener("click", async () => {
       sendButton.disabled = true;
       show("Запрашиваю код…");
       try {
         const modules = [...document.querySelectorAll('input[name="module"]:checked')].map(item => item.value);
-        const result = await request("/api/auth/start", { phone: document.querySelector("#phone").value, modules });
+        const result = await request("/api/auth/start", {
+          phone: document.querySelector("#phone").value,
+          modules,
+          device: document.querySelector("#device").value,
+          language: document.querySelector("#language").value,
+        });
         document.querySelector("#code-step").hidden = false;
         show(result.message, "ok");
       } catch (error) {
@@ -195,6 +235,7 @@
       refreshStatus().catch(error => { document.querySelector("#status-text").textContent = error.message; });
     });
     loadModules();
+    if (initData) loadDevices().catch(error => show(error.message, "error"));
   </script>
 </body>
 </html>

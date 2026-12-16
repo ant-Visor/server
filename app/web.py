@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from .auth import AuthManager
 from .catalog import list_modules, validate_selection
+from .device_profiles import DEFAULT_DEVICE, DEFAULT_LANGUAGE, device_catalog
 from .orchestrator_client import OrchestratorClient
 from .security import InvalidWebAppData, verify_webapp_init_data
 from .settings import load_settings
@@ -26,6 +27,8 @@ class AuthStart(BaseModel):
   init_data: str
   phone: str
   modules: list[str] = Field(default_factory=lambda: ["base", "spaceTW"])
+  device: str = DEFAULT_DEVICE
+  language: str = DEFAULT_LANGUAGE
 
 
 class AuthCode(BaseModel):
@@ -69,12 +72,18 @@ async def modules(init_data: Annotated[str, Header(alias="X-Telegram-Init-Data")
   return list_modules(settings.catalog_dir)
 
 
+@app.get("/api/devices")
+async def devices(init_data: Annotated[str, Header(alias="X-Telegram-Init-Data")]) -> dict:
+  _telegram_user(init_data)
+  return device_catalog()
+
+
 @app.post("/api/auth/start")
 async def auth_start(request: AuthStart) -> dict:
   telegram_id = _telegram_user(request.init_data)
   try:
     selected = validate_selection(settings.catalog_dir, request.modules)
-    return await auth_manager.start(telegram_id, request.phone, selected)
+    return await auth_manager.start(telegram_id, request.phone, selected, request.device, request.language)
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   except RuntimeError as exc:
