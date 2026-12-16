@@ -4,7 +4,7 @@ from pathlib import Path
 
 from .catalog import REQUIRED_MODULE, list_modules
 
-DISABLED_DIR = ".disabled"
+LEGACY_PARKED_DIR = ".disabled"
 
 
 def _read_json(path: Path, default):
@@ -43,11 +43,7 @@ def module_state(catalog_dir: Path, user_path: Path) -> list[dict]:
 
 
 def _install(catalog_dir: Path, user_path: Path, module_id: str, release: str) -> None:
-  modules_dir = user_path / "modules"
-  destination = modules_dir / module_id
-  parked = modules_dir / DISABLED_DIR / module_id
-  if parked.is_dir() and not destination.exists():
-    shutil.move(str(parked), str(destination))
+  destination = user_path / "modules" / module_id
   destination.mkdir(parents=True, exist_ok=True)
 
   # only module code is replaced; config, state and databases stay
@@ -60,22 +56,17 @@ def _install(catalog_dir: Path, user_path: Path, module_id: str, release: str) -
     shutil.copy2(source_file, target)
 
 
-def _disable(user_path: Path, module_id: str) -> None:
+def _remove(user_path: Path, module_id: str) -> None:
+  """Delete the module folder together with its data (config, state, databases)."""
   modules_dir = user_path / "modules"
-  destination = modules_dir / module_id
-  if not destination.is_dir():
-    return
-  parked = modules_dir / DISABLED_DIR / module_id
-  parked.parent.mkdir(parents=True, exist_ok=True)
-  if parked.exists():
-    shutil.rmtree(parked)
-  shutil.move(str(destination), str(parked))
+  shutil.rmtree(modules_dir / module_id, ignore_errors=True)
+  shutil.rmtree(modules_dir / LEGACY_PARKED_DIR / module_id, ignore_errors=True)
 
 
 def apply_modules(catalog_dir: Path, user_path: Path, desired: dict[str, str | None]) -> bool:
   """Make the user's modules match `desired` ({id: release or None for installed/latest}).
 
-  `base` is always kept. Deselected modules are parked in modules/.disabled (their data is kept).
+  `base` is always kept. Deselected modules are deleted from the user's folder with their data.
   Returns True if anything changed.
   """
   desired = {REQUIRED_MODULE: desired.get(REQUIRED_MODULE), **desired}
@@ -104,7 +95,7 @@ def apply_modules(catalog_dir: Path, user_path: Path, desired: dict[str, str | N
     _install(catalog_dir, user_path, module_id, release)
     changed = True
   for module_id in enabled - set(targets):
-    _disable(user_path, module_id)
+    _remove(user_path, module_id)
     changed = True
 
   data_dir = user_path / "data"

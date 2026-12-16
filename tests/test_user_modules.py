@@ -59,19 +59,22 @@ class UserModulesTests(unittest.TestCase):
     self.assertFalse((module_dir / "notify_bot.py").exists())
     self.assertTrue((module_dir / "state.json").is_file())
 
-  def test_deselected_module_is_parked_with_data_and_restored(self):
+  def test_deselected_module_is_deleted_with_its_data(self):
     apply_modules(self.catalog, self.user, {"spaceTW": None})
     module_dir = self.user / "modules" / "spaceTW"
     (module_dir / "spaceTW.db").write_text("data", encoding="utf-8")
+    legacy = self.user / "modules" / ".disabled" / "spaceTW"
+    legacy.mkdir(parents=True)
+    (legacy / "old.db").write_text("old", encoding="utf-8")
 
     self.assertTrue(apply_modules(self.catalog, self.user, {"base": None}))
     self.assertFalse(module_dir.exists())
-    self.assertTrue((self.user / "modules" / ".disabled" / "spaceTW" / "spaceTW.db").is_file())
+    self.assertFalse(legacy.exists())
     self.assertEqual(enabled_modules(self.user), ["base"])
 
     self.assertTrue(apply_modules(self.catalog, self.user, {"spaceTW": None}))
-    self.assertEqual((module_dir / "spaceTW.db").read_text(), "data")
-    self.assertFalse((self.user / "modules" / ".disabled" / "spaceTW").exists())
+    self.assertFalse((module_dir / "spaceTW.db").exists())
+    self.assertTrue((module_dir / "__init__.py").is_file())
 
   def test_base_cannot_be_removed(self):
     apply_modules(self.catalog, self.user, {"base": None, "extra": None})

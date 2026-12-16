@@ -79,9 +79,9 @@ The choice is saved in `users/<id>/data/config.json` (`device` block) and `skele
 
 - change device and language (values are written to `data/config.json`, the container is recreated, the session is kept);
 - restart the userbot container;
-- modules: installed and available versions, install a newer version or roll back, connect new modules from `modules/` and disconnect others. Only module code (`.py`) is replaced; its data (config, state, DB) stays. A disconnected module is moved to `users/<id>/modules/.disabled/<id>` and comes back with its data when enabled again. `base` cannot be disabled.
+- modules: installed and available versions, install a newer version or roll back, connect new modules from `modules/` and delete unneeded ones. A version change replaces only module code (`.py`); its data (config, state, DB) stays. A deselected module is deleted from the user's folder together with its data, after a confirmation on the page. `base` cannot be removed.
 
-A single module can be reloaded with `.unload <name>` and `.load <name>` in Telegram.
+To temporarily switch a module off or reload it, use `.unload <name>` and `.load <name>` in Telegram.
 
 ## Storage
 

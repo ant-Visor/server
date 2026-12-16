@@ -81,7 +81,7 @@
       <h2 class="spaced">Модули</h2>
       <div id="set-modules"></div>
       <button id="set-apply">Применить</button>
-      <p class="hint">Изменения устройства и модулей перезапускают контейнер userbot, сессия сохраняется. Отдельный модуль можно перезагрузить командами <code>.unload имя</code> и <code>.load имя</code> в Telegram. Снятый модуль отключается, его данные сохраняются.</p>
+      <p class="hint">Изменения устройства и модулей перезапускают контейнер userbot, сессия сохраняется. Снятый модуль удаляется из вашей папки вместе с его данными. Чтобы только выключить или перезагрузить модуль, используйте команды <code>.unload имя</code> и <code>.load имя</code> в Telegram.</p>
       <div class="notice" id="set-notice" role="status"></div>
     </section>
 
@@ -293,6 +293,7 @@
         info.textContent = module.enabled
           ? `установлена: v${module.installed || "?"} · последняя: v${module.latest}${outdated ? " · есть обновление" : ""}`
           : `не подключён · последняя: v${module.latest}`;
+        row.dataset.enabled = module.enabled ? "1" : "";
         label.append(info);
         const version = document.createElement("select");
         version.className = "version";
@@ -329,12 +330,35 @@
       renderSettingsModules(result.modules);
     }
 
+    function confirmAction(message) {
+      return new Promise(resolve => {
+        if (tg?.showConfirm) tg.showConfirm(message, resolve);
+        else resolve(window.confirm(message));
+      });
+    }
+
     document.querySelector("#set-apply").addEventListener("click", async () => {
       const button = document.querySelector("#set-apply");
       button.disabled = true;
-      showSet("Применяю настройки…");
       try {
-        const modules = [...document.querySelectorAll("#set-modules .module")]
+        const rows = [...document.querySelectorAll("#set-modules .module")];
+        const removed = rows
+          .filter(row => row.dataset.enabled && !row.querySelector('input[type="checkbox"]').checked)
+          .map(row => row.dataset.id);
+        if (removed.length) {
+          const note = removed.includes("spaceTW")
+            ? "\nУ spaceTW удалится токен бота уведомлений, при повторной установке бот будет создан заново."
+            : "";
+          const confirmed = await confirmAction(
+            `Модули будут удалены вместе со своими данными безвозвратно: ${removed.join(", ")}.${note}\nПродолжить?`
+          );
+          if (!confirmed) {
+            button.disabled = false;
+            return;
+          }
+        }
+        showSet("Применяю настройки…");
+        const modules = rows
           .filter(row => row.querySelector('input[type="checkbox"]').checked)
           .map(row => ({ id: row.dataset.id, version: row.querySelector("select.version").value }));
         const result = await request("/api/settings", {
