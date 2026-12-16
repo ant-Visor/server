@@ -148,9 +148,6 @@
           checkbox.disabled = module.required;
           const label = document.createElement("label");
           label.append(document.createTextNode(module.name));
-          const description = document.createElement("small");
-          description.textContent = `v${module.version}`;
-          label.append(description);
           row.append(checkbox, label);
           root.append(row);
         }
@@ -289,17 +286,9 @@
         const label = document.createElement("label");
         label.append(document.createTextNode(module.id));
         const info = document.createElement("small");
-        const outdated = module.enabled && module.installed && module.installed !== module.latest;
-        info.textContent = module.enabled
-          ? `установлена: v${module.installed || "?"} · последняя: v${module.latest}${outdated ? " · есть обновление" : ""}`
-          : `не подключён · последняя: v${module.latest}`;
+        info.textContent = module.enabled ? "подключён" : "не подключён";
         row.dataset.enabled = module.enabled ? "1" : "";
         label.append(info);
-        const version = document.createElement("select");
-        version.className = "version";
-        fillOptions(version, module.versions.map(item => ({ id: item, label: `v${item}` })),
-          module.enabled && module.versions.includes(module.installed) ? module.installed : module.latest);
-        label.append(version);
         row.append(checkbox, label);
         root.append(row);
       }
@@ -360,7 +349,7 @@
         showSet("Применяю настройки…");
         const modules = rows
           .filter(row => row.querySelector('input[type="checkbox"]').checked)
-          .map(row => ({ id: row.dataset.id, version: row.querySelector("select.version").value }));
+          .map(row => ({ id: row.dataset.id }));
         const result = await request("/api/settings", {
           device: document.querySelector("#set-device").value,
           language: document.querySelector("#set-language").value,

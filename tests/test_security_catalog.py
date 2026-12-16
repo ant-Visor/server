@@ -32,25 +32,22 @@ class WebAppDataTests(unittest.TestCase):
 
 
 class CatalogTests(unittest.TestCase):
-  def make_release(self, root: Path, module_id: str, version: str, init: bool = True) -> None:
-    release = root / module_id / version
-    release.mkdir(parents=True)
+  def make_module(self, root: Path, module_id: str, init: bool = True) -> None:
+    module = root / module_id
+    module.mkdir(parents=True)
     if init:
-      (release / "__init__.py").write_text("", encoding="utf-8")
+      (module / "__init__.py").write_text("", encoding="utf-8")
 
-  def test_catalog_offers_highest_version_and_requires_base(self):
+  def test_catalog_offers_flat_modules_and_requires_base(self):
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory)
-      self.make_release(root, "base", "1.0.0")
-      self.make_release(root, "spaceTW", "1.0.0")
-      self.make_release(root, "spaceTW", "1.10.0")
-      self.make_release(root, "spaceTW", "1.2.0")
+      self.make_module(root, "base")
+      self.make_module(root, "spaceTW")
 
       catalog = list_modules(root)
       self.assertEqual({item["id"] for item in catalog}, {"base", "spaceTW"})
       space = next(item for item in catalog if item["id"] == "spaceTW")
-      self.assertEqual(space["version"], "1.10.0")
-      self.assertFalse(space["required"])
+      self.assertEqual(space, {"id": "spaceTW", "name": "spaceTW", "required": False})
       self.assertTrue(next(item for item in catalog if item["id"] == "base")["required"])
       self.assertEqual(validate_selection(root, ["spaceTW"]), ["base", "spaceTW"])
       with self.assertRaises(ValueError):
@@ -59,17 +56,18 @@ class CatalogTests(unittest.TestCase):
   def test_ignores_directories_that_are_not_modules(self):
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory)
-      self.make_release(root, "base", "1.0.0")
-      self.make_release(root, "no_init", "1.0.0", init=False)
-      self.make_release(root, "bad_version", "latest")
-      (root / ".git").mkdir()
+      self.make_module(root, "base")
+      self.make_module(root, "no_init", init=False)
+      self.make_module(root, "legacy/1.0.0")
+      self.make_module(root, ".git")
+      self.make_module(root, "_internal")
       (root / "stray.txt").write_text("x", encoding="utf-8")
       self.assertEqual([item["id"] for item in list_modules(root)], ["base"])
 
   def test_missing_base_is_rejected(self):
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory)
-      self.make_release(root, "spaceTW", "1.0.0")
+      self.make_module(root, "spaceTW")
       with self.assertRaises(ValueError):
         validate_selection(root, ["spaceTW"])
 

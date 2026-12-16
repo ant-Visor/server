@@ -2,7 +2,7 @@ import json
 import shutil
 from pathlib import Path
 
-from .catalog import REQUIRED_MODULE, list_modules
+from .catalog import list_modules, validate_selection
 
 LEGACY_PARKED_DIR = ".disabled"
 
@@ -14,19 +14,13 @@ def _read_json(path: Path, default):
     return default
 
 
-def installed_versions(user_path: Path) -> dict[str, str]:
-  data = _read_json(user_path / "data" / "installed-modules.json", {})
-  return {str(key): str(value) for key, value in data.items()} if isinstance(data, dict) else {}
-
-
 def enabled_modules(user_path: Path) -> list[str]:
   data = _read_json(user_path / "data" / "enabled-modules.json", [])
   return [str(item) for item in data] if isinstance(data, list) else []
 
 
 def module_state(catalog_dir: Path, user_path: Path) -> list[dict]:
-  """Every catalog module with what the user has installed and which versions are available."""
-  installed = installed_versions(user_path)
+  """Every catalog module with whether the user has it connected."""
   enabled = set(enabled_modules(user_path))
   state = []
   for module in list_modules(catalog_dir):
@@ -35,23 +29,25 @@ def module_state(catalog_dir: Path, user_path: Path) -> list[dict]:
       "id": module_id,
       "required": module["required"],
       "enabled": module_id in enabled,
-      "installed": installed.get(module_id),
-      "latest": module["release"],
-      "versions": module["versions"],
     })
   return state
 
 
-def _install(catalog_dir: Path, user_path: Path, module_id: str, release: str) -> None:
+def _install(catalog_dir: Path, user_path: Path, module_id: str) -> None:
   destination = user_path / "modules" / module_id
   destination.mkdir(parents=True, exist_ok=True)
 
   # only module code is replaced; config, state and databases stay
   for old_file in destination.rglob("*.py"):
     old_file.unlink()
-  source = catalog_dir / module_id / release
+  source = catalog_dir / module_id
   for source_file in source.rglob("*.py"):
-    target = destination / source_file.relative_to(source)
+    relative = source_file.relative_to(source)
+    if relative.parts[0] == "tests" or any(
+      part.startswith(".") or part == "__pycache__" for part in relative.parts[:-1]
+    ):
+      continue
+    target = destination / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source_file, target)
 
@@ -63,36 +59,20 @@ def _remove(user_path: Path, module_id: str) -> None:
   shutil.rmtree(modules_dir / LEGACY_PARKED_DIR / module_id, ignore_errors=True)
 
 
-def apply_modules(catalog_dir: Path, user_path: Path, desired: dict[str, str | None]) -> bool:
-  """Make the user's modules match `desired` ({id: release or None for installed/latest}).
+def apply_modules(catalog_dir: Path, user_path: Path, desired: list[str]) -> bool:
+  """Connect selected modules, keeping existing user copies as they are.
 
   `base` is always kept. Deselected modules are deleted from the user's folder with their data.
   Returns True if anything changed.
   """
-  desired = {REQUIRED_MODULE: desired.get(REQUIRED_MODULE), **desired}
-  catalog = {module["id"]: module for module in list_modules(catalog_dir)}
-  unknown = set(desired) - set(catalog)
-  if unknown:
-    raise ValueError(f"Unknown module(s): {', '.join(sorted(unknown))}")
-
-  installed = installed_versions(user_path)
+  targets = validate_selection(catalog_dir, desired)
   enabled = set(enabled_modules(user_path))
-  targets = {}
-  for module_id, release in desired.items():
-    module = catalog[module_id]
-    if release is None:
-      release = installed.get(module_id)
-      if release not in module["versions"]:
-        release = module["release"]
-    if release not in module["versions"]:
-      raise ValueError(f"Unknown version of {module_id}: {release}")
-    targets[module_id] = release
 
   changed = False
-  for module_id, release in targets.items():
-    if module_id in enabled and installed.get(module_id) == release and (user_path / "modules" / module_id).is_dir():
+  for module_id in targets:
+    if module_id in enabled and (user_path / "modules" / module_id / "__init__.py").is_file():
       continue
-    _install(catalog_dir, user_path, module_id, release)
+    _install(catalog_dir, user_path, module_id)
     changed = True
   for module_id in enabled - set(targets):
     _remove(user_path, module_id)
@@ -100,6 +80,5 @@ def apply_modules(catalog_dir: Path, user_path: Path, desired: dict[str, str | N
 
   data_dir = user_path / "data"
   data_dir.mkdir(parents=True, exist_ok=True)
-  (data_dir / "enabled-modules.json").write_text(json.dumps(list(targets), indent=2), encoding="utf-8")
-  (data_dir / "installed-modules.json").write_text(json.dumps(targets, indent=2), encoding="utf-8")
+  (data_dir / "enabled-modules.json").write_text(json.dumps(targets, indent=2), encoding="utf-8")
   return changed

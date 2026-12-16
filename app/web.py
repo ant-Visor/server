@@ -33,7 +33,6 @@ class AuthStart(BaseModel):
 
 class ModuleChoice(BaseModel):
   id: str
-  version: str | None = None
 
 
 class SettingsApply(BaseModel):
@@ -157,7 +156,7 @@ async def apply_settings(request: SettingsApply) -> dict:
   telegram_id = _telegram_user(request.init_data)
   payload = {key: value for key, value in (("device", request.device), ("language", request.language)) if value is not None}
   if request.modules is not None:
-    payload["modules"] = [{"id": item.id, "version": item.version} for item in request.modules]
+    payload["modules"] = [{"id": item.id} for item in request.modules]
   try:
     result = await orchestrator.apply_settings(telegram_id, payload)
   except RuntimeError as exc:

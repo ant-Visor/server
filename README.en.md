@@ -19,8 +19,8 @@ TLS is not part of this project: it is handled by the separate [caddy](https://g
 server/                 the server repository
 ├── skeleton/           skeleton clone (git, ignored by server)
 ├── modules/            modules directory: module repositories are cloned into it
-│   ├── base/1.0.0/
-│   └── spaceTW/1.0.0/
+│   ├── base/__init__.py
+│   └── spaceTW/__init__.py
 ├── users/<id>/         per-user data: data/ (session) and modules/
 ├── state/              control-plane database
 └── .env                settings (not in git)
@@ -51,13 +51,13 @@ Web listens on `127.0.0.1:8080` only; Caddy exposes it. After changing `WEBAPP_U
 
 ### Modules
 
-A module is its own repository cloned into `modules/`. It contains version directories:
+A module is its own repository cloned into `modules/`. Its sources live at the repository root:
 
 ```text
-modules/<id>/<semver>/__init__.py   (and the module's other .py files)
+modules/<id>/__init__.py   (and the module's other .py files)
 ```
 
-The list offered to users is simply the content of `modules/`: any directory with a version directory and `__init__.py` appears in the Mini App, and the user gets the highest version. `base` is required and always added. To remove a module, delete its directory. Access to private repositories (for example a deploy key plus an ssh alias `github-spacetw` for `spaceTW`) is set up by you.
+The list offered to users is the content of `modules/`: each directory with an `__init__.py` appears in the Mini App (names starting with `.` or `_` are skipped). There are no version directories or version selection. `base` is required and always added. To remove a module from the catalog, delete its directory. Access to private repositories (for example a deploy key plus an ssh alias `github-spacetw` for `spaceTW`) is set up by you.
 
 ## Update
 
@@ -65,7 +65,9 @@ The list offered to users is simply the content of `modules/`: any directory wit
 ./update.sh
 ```
 
-Runs `git pull --ff-only` in server, skeleton and every repository in `modules/`, rebuilds images (cached unless dependencies changed) and restarts `web`, `bot`, `orchestrator`. It does not touch user workers: they keep the previous code until the user updates. To restart all workers: `docker restart $(docker ps -q --filter label=ub.managed=true)`.
+Runs `git pull --ff-only` in server, skeleton and every repository in `modules/`, rebuilds images (cached unless dependencies changed) and restarts `web`, `bot`, `orchestrator`. It neither restarts user workers nor updates code in `users/<id>/modules/`. Updates for already installed user modules are deferred. To restart all workers: `docker restart $(docker ps -q --filter label=ub.managed=true)`; this reloads the shared skeleton and existing per-user module copies.
+
+When switching from the versioned catalog, update server and the base/spaceTW repositories together: `__init__.py` must now live directly in `modules/<id>/`. Existing per-user directories are already flat and need no data migration. The old `data/installed-modules.json` is no longer used.
 
 ## Device and language
 
@@ -79,9 +81,9 @@ The choice is saved in `users/<id>/data/config.json` (`device` block) and `skele
 
 - change device and language (values are written to `data/config.json`, the container is recreated, the session is kept);
 - restart the userbot container;
-- modules: installed and available versions, install a newer version or roll back, connect new modules from `modules/` and delete unneeded ones. A version change replaces only module code (`.py`); its data (config, state, DB) stays. A deselected module is deleted from the user's folder together with its data, after a confirmation on the page. `base` cannot be removed.
+- modules: connect new modules from `modules/` and delete unneeded ones. Saving settings does not update already connected modules. A deselected module is deleted from the user's folder together with its data, after a confirmation on the page. `base` cannot be removed.
 
-To temporarily switch a module off or reload it, use `.unload <name>` and `.load <name>` in Telegram.
+To temporarily switch a module off or reload it, use `.unload <name>` and `.load <name>` in Telegram. `.load` reloads the user's copy; it does not fetch code from the shared catalog or Git.
 
 ## Storage
 
@@ -90,7 +92,7 @@ users/<telegram_id>/data/            Telethon session, api credentials
 users/<telegram_id>/modules/<id>/    module source and its data (config, state, DB)
 ```
 
-A worker sees only its own two directories; the rest of its filesystem is read-only. On registration the orchestrator copies the `.py` files of the highest version of each selected module from `modules/` into the user's directory. Installed versions are not updated automatically: they are recorded in `data/installed-modules.json` and the user installs a newer one in the settings.
+A worker sees only its own two directories; the rest of its filesystem is read-only. Installation copies the selected modules' `.py` files from `modules/<id>/` into the user's directory, excluding `tests/`, hidden directories and `__pycache__/`. Connected modules are recorded in `data/enabled-modules.json`. Applying the same selection again preserves existing copies and data.
 
 ## Reinstall
 
@@ -115,7 +117,7 @@ Users register again after a reinstall.
 
 ## Local run without the control plane
 
-Emulates a single user (like Termux) with your own `api_id`/`api_hash`. Data goes to `local/data`, modules to `local/modules/<id>/` (flat, e.g. copy `modules/base/1.0.0/*.py` to `local/modules/base/`).
+Emulates a single user (like Termux) with your own `api_id`/`api_hash`. Data goes to `local/data`, modules to `local/modules/<id>/` (flat, e.g. copy `modules/base/*.py` to `local/modules/base/`).
 
 ```sh
 docker compose build worker-image

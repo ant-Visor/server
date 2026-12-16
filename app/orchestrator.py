@@ -38,7 +38,6 @@ class StartRequest(BaseModel):
 
 class ModuleChoice(BaseModel):
   id: str
-  version: str | None = None
 
 
 class SettingsRequest(BaseModel):
@@ -97,7 +96,7 @@ def prepare_user(telegram_id: int, selected_modules: list[str]) -> None:
     raise ValueError("Worker data is missing its configuration or Telegram session")
   (user_path / "modules").mkdir(parents=True, exist_ok=True)
 
-  apply_modules(catalog_dir, user_path, {module_id: None for module_id in validated})
+  apply_modules(catalog_dir, user_path, validated)
   fix_permissions(user_path)
 
 
@@ -260,7 +259,7 @@ def apply_settings(
           user_path, request.device or current["profile"], request.language or current["language"]
         )
       if request.modules is not None:
-        desired = {item.id: item.version for item in request.modules}
+        desired = [item.id for item in request.modules]
         changed |= apply_modules(catalog_dir, user_path, desired)
     except ValueError as exc:
       raise HTTPException(status_code=400, detail=str(exc)) from exc
