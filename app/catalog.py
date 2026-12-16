@@ -23,13 +23,15 @@ def list_modules(catalog_dir: Path) -> list[dict]:
 
     if not releases:
       continue
-    _, version = max(releases)
+    releases.sort(reverse=True)
+    _, version = releases[0]
     modules.append({
       "id": module_path.name,
       "name": module_path.name,
       "required": module_path.name == REQUIRED_MODULE,
       "version": version.removeprefix("v"),
       "release": version,
+      "versions": [release for _, release in releases],
     })
   return modules
 

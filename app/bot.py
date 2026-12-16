@@ -2,8 +2,8 @@ import asyncio
 import logging
 
 from aiogram import Bot, Dispatcher, Router
-from aiogram.filters import CommandStart
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
+from aiogram.filters import Command, CommandStart
+from aiogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
 
 from .settings import load_settings
 
@@ -36,12 +36,34 @@ async def start(message: Message) -> None:
   )
 
 
+@router.message(Command("set"))
+async def settings_command(message: Message) -> None:
+  if not settings.webapp_url.startswith("https://"):
+    await message.answer("Панель ещё не настроена. Администратору нужно указать публичный HTTPS WEBAPP_URL.")
+    return
+
+  keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+    InlineKeyboardButton(
+      text="Настройки",
+      web_app=WebAppInfo(url=f"{settings.webapp_url}/?page=set"),
+    )
+  ]])
+  await message.answer(
+    "Устройство, язык, модули и перезапуск userbot. Если аккаунт ещё не подключён, сначала отправьте /start.",
+    reply_markup=keyboard,
+  )
+
+
 async def main() -> None:
   if not settings.bot_token:
     raise RuntimeError("BOT_TOKEN is not set")
   bot = Bot(token=settings.bot_token)
   dispatcher = Dispatcher()
   dispatcher.include_router(router)
+  await bot.set_my_commands([
+    BotCommand(command="start", description="Подключить аккаунт"),
+    BotCommand(command="set", description="Настройки: устройство, модули, перезапуск"),
+  ])
   try:
     await dispatcher.start_polling(bot)
   finally:

@@ -29,6 +29,8 @@
     .notice { min-height: 22px; color: #bac8e2; line-height: 1.45; margin: 12px 1px 0; white-space: pre-wrap; }
     .notice.error { color: #ff9d9d; }
     .notice.ok { color: #9de3b2; }
+    .card h2.spaced { margin-top: 22px; }
+    code { color: #cdd9f5; }
     .hint { font-size: 12px; color: #7887a2; line-height: 1.5; }
     [hidden] { display: none !important; }
   </style>
@@ -63,6 +65,24 @@
       </div>
       <p class="hint">Код и пароль используются только для авторизации и не записываются в логи.</p>
       <div class="notice" id="notice" role="status"></div>
+    </section>
+
+    <section class="card" id="settings" hidden>
+      <h2>Настройки userbot</h2>
+      <div class="notice" id="set-status"></div>
+      <button id="set-restart">Перезапустить userbot</button>
+      <h2 class="spaced">Устройство</h2>
+      <label for="set-device-type">Тип</label>
+      <select id="set-device-type"></select>
+      <label for="set-device">Модель</label>
+      <select id="set-device"></select>
+      <label for="set-language">Язык</label>
+      <select id="set-language"></select>
+      <h2 class="spaced">Модули</h2>
+      <div id="set-modules"></div>
+      <button id="set-apply">Применить</button>
+      <p class="hint">Изменения устройства и модулей перезапускают контейнер userbot, сессия сохраняется. Отдельный модуль можно перезагрузить командами <code>.unload имя</code> и <code>.load имя</code> в Telegram. Снятый модуль отключается, его данные сохраняются.</p>
+      <div class="notice" id="set-notice" role="status"></div>
     </section>
 
     <section class="card" id="status-card" hidden>
@@ -142,6 +162,8 @@
     }
 
     let deviceTypes = [];
+    let languages = [];
+    let deviceDefault = {};
 
     function fillOptions(select, items, selected) {
       select.replaceChildren(...items.map(item => {
@@ -153,22 +175,34 @@
       }));
     }
 
-    function fillDevices(selected) {
-      const type = deviceTypes.find(item => item.id === document.querySelector("#device-type").value);
-      fillOptions(document.querySelector("#device"), type ? type.devices : [], selected);
+    function fillDevices(typeSelect, deviceSelect, selected) {
+      const type = deviceTypes.find(item => item.id === typeSelect.value);
+      fillOptions(deviceSelect, type ? type.devices : [], selected);
     }
 
-    async function loadDevices() {
+    function bindDeviceSelects(typeSelect, deviceSelect, languageSelect, device, language) {
+      const current = deviceTypes.find(type => type.devices.some(item => item.id === device));
+      fillOptions(typeSelect, deviceTypes, current?.id);
+      fillDevices(typeSelect, deviceSelect, device);
+      fillOptions(languageSelect, languages, language);
+      typeSelect.onchange = () => fillDevices(typeSelect, deviceSelect);
+    }
+
+    async function loadCatalog() {
       const response = await fetch("/api/devices", { headers: { "X-Telegram-Init-Data": initData } });
       const catalog = await readResponse(response);
       deviceTypes = catalog.types;
-      const current = deviceTypes.find(type => type.devices.some(device => device.id === catalog.default.device));
-      fillOptions(document.querySelector("#device-type"), deviceTypes, current?.id);
-      fillDevices(catalog.default.device);
-      fillOptions(document.querySelector("#language"), catalog.languages, catalog.default.language);
+      languages = catalog.languages;
+      deviceDefault = catalog.default;
     }
 
-    document.querySelector("#device-type").addEventListener("change", () => fillDevices());
+    async function loadDevices() {
+      await loadCatalog();
+      bindDeviceSelects(
+        document.querySelector("#device-type"), document.querySelector("#device"),
+        document.querySelector("#language"), deviceDefault.device, deviceDefault.language,
+      );
+    }
 
     sendButton.addEventListener("click", async () => {
       sendButton.disabled = true;
@@ -234,8 +268,108 @@
     document.querySelector("#refresh-status").addEventListener("click", () => {
       refreshStatus().catch(error => { document.querySelector("#status-text").textContent = error.message; });
     });
-    loadModules();
-    if (initData) loadDevices().catch(error => show(error.message, "error"));
+
+    const setNotice = document.querySelector("#set-notice");
+    function showSet(message, kind = "") {
+      setNotice.textContent = message;
+      setNotice.className = `notice ${kind}`;
+    }
+
+    function renderSettingsModules(modules) {
+      const root = document.querySelector("#set-modules");
+      root.replaceChildren();
+      for (const module of modules) {
+        const row = document.createElement("div");
+        row.className = "module";
+        row.dataset.id = module.id;
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = module.enabled || module.required;
+        checkbox.disabled = module.required;
+        const label = document.createElement("label");
+        label.append(document.createTextNode(module.id));
+        const info = document.createElement("small");
+        const outdated = module.enabled && module.installed && module.installed !== module.latest;
+        info.textContent = module.enabled
+          ? `установлена: v${module.installed || "?"} · последняя: v${module.latest}${outdated ? " · есть обновление" : ""}`
+          : `не подключён · последняя: v${module.latest}`;
+        label.append(info);
+        const version = document.createElement("select");
+        version.className = "version";
+        fillOptions(version, module.versions.map(item => ({ id: item, label: `v${item}` })),
+          module.enabled && module.versions.includes(module.installed) ? module.installed : module.latest);
+        label.append(version);
+        row.append(checkbox, label);
+        root.append(row);
+      }
+    }
+
+    async function loadSettings() {
+      document.querySelector("#registration").hidden = true;
+      document.querySelector("#settings").hidden = false;
+      document.querySelector("h1").textContent = "Настройки";
+      document.querySelector(".intro").hidden = true;
+      if (!initData) {
+        document.querySelector("#set-status").textContent = "Откройте эту страницу из Telegram командой /set.";
+        return;
+      }
+      await loadCatalog();
+      const result = await readResponse(await fetch("/api/settings", { headers: { "X-Telegram-Init-Data": initData } }));
+      if (!result.registered) {
+        document.querySelector("#set-status").textContent = "Аккаунт ещё не подключён. Отправьте боту /start.";
+        for (const control of document.querySelectorAll("#settings button")) control.disabled = true;
+        return;
+      }
+      document.querySelector("#set-status").textContent =
+        `Userbot: ${result.worker?.status || "unknown"}, health: ${result.worker?.health || "pending"}`;
+      bindDeviceSelects(
+        document.querySelector("#set-device-type"), document.querySelector("#set-device"),
+        document.querySelector("#set-language"), result.device.profile, result.device.language,
+      );
+      renderSettingsModules(result.modules);
+    }
+
+    document.querySelector("#set-apply").addEventListener("click", async () => {
+      const button = document.querySelector("#set-apply");
+      button.disabled = true;
+      showSet("Применяю настройки…");
+      try {
+        const modules = [...document.querySelectorAll("#set-modules .module")]
+          .filter(row => row.querySelector('input[type="checkbox"]').checked)
+          .map(row => ({ id: row.dataset.id, version: row.querySelector("select.version").value }));
+        const result = await request("/api/settings", {
+          device: document.querySelector("#set-device").value,
+          language: document.querySelector("#set-language").value,
+          modules,
+        });
+        showSet(result.changed ? "Настройки применены, userbot перезапускается." : "Изменений нет.", "ok");
+        await loadSettings();
+      } catch (error) {
+        showSet(error.message, "error");
+      }
+      button.disabled = false;
+    });
+
+    document.querySelector("#set-restart").addEventListener("click", async () => {
+      const button = document.querySelector("#set-restart");
+      button.disabled = true;
+      showSet("Перезапускаю…");
+      try {
+        await request("/api/restart", {});
+        showSet("Userbot перезапускается.", "ok");
+        await loadSettings();
+      } catch (error) {
+        showSet(error.message, "error");
+      }
+      button.disabled = false;
+    });
+
+    if (new URLSearchParams(location.search).get("page") === "set") {
+      loadSettings().catch(error => { document.querySelector("#set-status").textContent = error.message; });
+    } else {
+      loadModules();
+      if (initData) loadDevices().catch(error => show(error.message, "error"));
+    }
   </script>
 </body>
 </html>

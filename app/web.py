@@ -31,6 +31,22 @@ class AuthStart(BaseModel):
   language: str = DEFAULT_LANGUAGE
 
 
+class ModuleChoice(BaseModel):
+  id: str
+  version: str | None = None
+
+
+class SettingsApply(BaseModel):
+  init_data: str
+  device: str | None = None
+  language: str | None = None
+  modules: list[ModuleChoice] | None = None
+
+
+class InitDataOnly(BaseModel):
+  init_data: str
+
+
 class AuthCode(BaseModel):
   init_data: str
   code: str
@@ -124,3 +140,37 @@ async def status(init_data: Annotated[str, Header(alias="X-Telegram-Init-Data")]
     logger.exception("Could not fetch worker status for %s", telegram_id)
     worker = {"status": record["status"]}
   return {**record, "worker": worker}
+
+
+@app.get("/api/settings")
+async def get_settings(init_data: Annotated[str, Header(alias="X-Telegram-Init-Data")]) -> dict:
+  telegram_id = _telegram_user(init_data)
+  try:
+    return await orchestrator.get_settings(telegram_id)
+  except Exception:
+    logger.exception("Could not fetch settings for %s", telegram_id)
+    raise HTTPException(status_code=503, detail="Настройки временно недоступны")
+
+
+@app.post("/api/settings")
+async def apply_settings(request: SettingsApply) -> dict:
+  telegram_id = _telegram_user(request.init_data)
+  payload = {key: value for key, value in (("device", request.device), ("language", request.language)) if value is not None}
+  if request.modules is not None:
+    payload["modules"] = [{"id": item.id, "version": item.version} for item in request.modules]
+  try:
+    result = await orchestrator.apply_settings(telegram_id, payload)
+  except RuntimeError as exc:
+    raise HTTPException(status_code=400, detail=str(exc)) from exc
+  if result.get("changed") and await store.get(telegram_id) is not None:
+    await store.set(telegram_id, result["worker"].get("status", "starting"), result["modules"])
+  return result
+
+
+@app.post("/api/restart")
+async def restart(request: InitDataOnly) -> dict:
+  telegram_id = _telegram_user(request.init_data)
+  try:
+    return await orchestrator.restart(telegram_id)
+  except RuntimeError as exc:
+    raise HTTPException(status_code=400, detail=str(exc)) from exc
