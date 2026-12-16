@@ -2,7 +2,7 @@ import asyncio
 import logging
 
 from aiogram import Bot, Dispatcher, Router
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import CommandStart
 from aiogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
 
 from .settings import load_settings
@@ -24,32 +24,12 @@ async def start(message: Message) -> None:
     )
     return
 
-  keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-    InlineKeyboardButton(
-      text="Регистрация / управление",
-      web_app=WebAppInfo(url=settings.webapp_url),
-    )
-  ]])
+  keyboard = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="Регистрация", web_app=WebAppInfo(url=settings.webapp_url))],
+    [InlineKeyboardButton(text="Настройки", web_app=WebAppInfo(url=f"{settings.webapp_url}/?page=set"))],
+  ])
   await message.answer(
-    "Откройте панель, чтобы подключить Telegram-аккаунт и выбрать серверные модули.",
-    reply_markup=keyboard,
-  )
-
-
-@router.message(Command("set"))
-async def settings_command(message: Message) -> None:
-  if not settings.webapp_url.startswith("https://"):
-    await message.answer("Панель ещё не настроена. Администратору нужно указать публичный HTTPS WEBAPP_URL.")
-    return
-
-  keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-    InlineKeyboardButton(
-      text="Настройки",
-      web_app=WebAppInfo(url=f"{settings.webapp_url}/?page=set"),
-    )
-  ]])
-  await message.answer(
-    "Устройство, язык, модули и перезапуск userbot. Если аккаунт ещё не подключён, сначала отправьте /start.",
+    "Регистрация: подключить Telegram-аккаунт и выбрать модули.\nНастройки: устройство, язык, модули и перезапуск userbot (после регистрации).",
     reply_markup=keyboard,
   )
 
@@ -60,10 +40,7 @@ async def main() -> None:
   bot = Bot(token=settings.bot_token)
   dispatcher = Dispatcher()
   dispatcher.include_router(router)
-  await bot.set_my_commands([
-    BotCommand(command="start", description="Подключить аккаунт"),
-    BotCommand(command="set", description="Настройки: устройство, модули, перезапуск"),
-  ])
+  await bot.set_my_commands([BotCommand(command="start", description="Регистрация и настройки")])
   try:
     await dispatcher.start_polling(bot)
   finally:

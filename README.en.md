@@ -73,9 +73,9 @@ On the phone-number page the user picks a device type (Userbot by default, PC, l
 
 The choice is saved in `users/<id>/data/config.json` (`device` block) and `skeleton` uses it on every worker connection, so the device in Telegram's session list matches the choice. Without a `device` block skeleton connects as `Userbot`.
 
-## The /set command
+## Settings
 
-`/set` sent to the control bot opens a settings page (Mini App, `?page=set`) for a connected account:
+`/start` sends two buttons to the user: "Регистрация" (registration) and "Настройки" (settings). Settings opens a page (Mini App, `?page=set`) for a connected account; if the user is not registered yet, the page asks to register first. The page offers:
 
 - change device and language (values are written to `data/config.json`, the container is recreated, the session is kept);
 - restart the userbot container;
@@ -90,7 +90,7 @@ users/<telegram_id>/data/            Telethon session, api credentials
 users/<telegram_id>/modules/<id>/    module source and its data (config, state, DB)
 ```
 
-A worker sees only its own two directories; the rest of its filesystem is read-only. On registration the orchestrator copies the `.py` files of the highest version of each selected module from `modules/` into the user's directory. Installed versions are not updated automatically: they are recorded in `data/installed-modules.json` and the user installs a newer one through `/set`.
+A worker sees only its own two directories; the rest of its filesystem is read-only. On registration the orchestrator copies the `.py` files of the highest version of each selected module from `modules/` into the user's directory. Installed versions are not updated automatically: they are recorded in `data/installed-modules.json` and the user installs a newer one in the settings.
 
 ## Reinstall
 

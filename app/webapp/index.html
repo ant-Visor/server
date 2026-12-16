@@ -311,13 +311,13 @@
       document.querySelector("h1").textContent = "Настройки";
       document.querySelector(".intro").hidden = true;
       if (!initData) {
-        document.querySelector("#set-status").textContent = "Откройте эту страницу из Telegram командой /set.";
+        document.querySelector("#set-status").textContent = "Откройте эту страницу из Telegram кнопкой «Настройки» после /start.";
         return;
       }
       await loadCatalog();
       const result = await readResponse(await fetch("/api/settings", { headers: { "X-Telegram-Init-Data": initData } }));
       if (!result.registered) {
-        document.querySelector("#set-status").textContent = "Аккаунт ещё не подключён. Отправьте боту /start.";
+        document.querySelector("#set-status").textContent = "Сначала нужно пройти регистрацию: отправьте боту /start и нажмите «Регистрация».";
         for (const control of document.querySelectorAll("#settings button")) control.disabled = true;
         return;
       }
