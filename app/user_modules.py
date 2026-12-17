@@ -1,31 +1,18 @@
-import json
 import shutil
 import os
 import tempfile
+from collections.abc import Collection
 from pathlib import Path
 
 from .catalog import list_modules, validate_selection
-from .module_inventory import write_json
 from .module_sources import ModuleSource, is_module_code
 
 LEGACY_PARKED_DIR = ".disabled"
 
 
-def _read_json(path: Path, default):
-  try:
-    return json.loads(path.read_text(encoding="utf-8"))
-  except (OSError, json.JSONDecodeError):
-    return default
-
-
-def enabled_modules(user_path: Path) -> list[str]:
-  data = _read_json(user_path / "data" / "enabled-modules.json", [])
-  return [str(item) for item in data] if isinstance(data, list) else []
-
-
-def module_state(catalog_dir: Path, user_path: Path) -> list[dict]:
+def module_state(catalog_dir: Path, installed: Collection[str]) -> list[dict]:
   """Every catalog module with whether the user has it connected."""
-  enabled = set(enabled_modules(user_path))
+  enabled = set(installed)
   state = []
   for module in list_modules(catalog_dir):
     module_id = module["id"]
@@ -77,16 +64,16 @@ def _remove(user_path: Path, module_id: str) -> None:
 
 
 def apply_modules(
-  catalog_dir: Path, user_path: Path, desired: list[str],
+  catalog_dir: Path, user_path: Path, desired: list[str], installed: Collection[str],
   sources: dict[str, ModuleSource] | None = None, force: bool = False,
 ) -> bool:
-  """Connect selected modules, keeping existing user copies as they are.
+  """Apply code changes using the installed selection supplied by the inventory.
 
   `base` is always kept. Deselected modules are deleted from the user's folder with their data.
   Returns True if anything changed.
   """
   targets = validate_selection(catalog_dir, desired)
-  enabled = set(enabled_modules(user_path))
+  enabled = set(installed)
 
   changed = False
   for module_id in targets:
@@ -98,7 +85,4 @@ def apply_modules(
     _remove(user_path, module_id)
     changed = True
 
-  data_dir = user_path / "data"
-  data_dir.mkdir(parents=True, exist_ok=True)
-  write_json(data_dir / "enabled-modules.json", targets)
   return changed

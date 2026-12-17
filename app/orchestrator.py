@@ -13,12 +13,12 @@ from docker.types import Mount
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-from .catalog import REQUIRED_MODULE, list_modules, validate_selection
+from .catalog import list_modules, validate_selection
 from .device_profiles import DEFAULT_DEVICE, DEFAULT_LANGUAGE, device_config
 from .module_inventory import ModuleInventory
 from .module_notifications import send_update_notifications
 from .module_sources import module_revision, snapshot_module
-from .user_modules import apply_modules, enabled_modules, module_state
+from .user_modules import apply_modules, module_state
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ub.orchestrator")
@@ -80,6 +80,11 @@ def registered_user_path(telegram_id: int) -> Path:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   if not is_registered(user_path):
     raise HTTPException(status_code=404, detail="Пользователь ещё не зарегистрирован")
+  if str(telegram_id) not in inventory.users():
+    raise HTTPException(
+      status_code=409,
+      detail="Нет записи в инвентаризации модулей. Восстановите state/module-inventory.json или зарегистрируйте тестовый аккаунт заново.",
+    )
   return user_path
 
 
@@ -96,8 +101,9 @@ def fix_permissions(user_path: Path) -> None:
       raise RuntimeError(f"Не удалось выставить права: {path.name}") from exc
 
 
-def prepare_module_sources(user_path: Path, selected: list[str], force: bool = False) -> dict:
-  enabled = set(enabled_modules(user_path))
+def prepare_module_sources(telegram_id: int, selected: list[str], force: bool = False) -> dict:
+  user_path = user_path_for(telegram_id)
+  enabled = inventory.installed(telegram_id)
   return {
     name: snapshot_module(catalog_dir / name) for name in selected
     if force or name not in enabled or not (user_path / "modules" / name / "__init__.py").is_file()
@@ -106,7 +112,9 @@ def prepare_module_sources(user_path: Path, selected: list[str], force: bool = F
 
 def install_modules(telegram_id: int, selected: list[str], sources: dict, force: bool = False) -> None:
   user_path = user_path_for(telegram_id)
-  apply_modules(catalog_dir, user_path, selected, sources=sources, force=force)
+  apply_modules(
+    catalog_dir, user_path, selected, inventory.installed(telegram_id), sources=sources, force=force,
+  )
   fix_permissions(user_path)
   inventory.record(telegram_id, selected, {name: source.commit for name, source in sources.items()})
 
@@ -121,7 +129,7 @@ def prepare_user(telegram_id: int, selected_modules: list[str]) -> None:
     raise ValueError("Worker data is missing its configuration or Telegram session")
   (user_path / "modules").mkdir(parents=True, exist_ok=True)
 
-  sources = prepare_module_sources(user_path, validated, force=True)
+  sources = prepare_module_sources(telegram_id, validated, force=True)
   install_modules(telegram_id, validated, sources, force=True)
 
 
@@ -230,7 +238,7 @@ def user_lock(telegram_id: int) -> threading.Lock:
 
 def settings_modules(telegram_id: int) -> list[dict]:
   installed = inventory.installed(telegram_id)
-  modules = module_state(catalog_dir, user_path_for(telegram_id))
+  modules = module_state(catalog_dir, installed)
   for module in modules:
     name = module["id"]
     try:
@@ -269,7 +277,7 @@ def notify_modules(request: NotifyRequest, authorization: str | None = Header(de
     try:
       result = asyncio.run(send_update_notifications(
         os.getenv("BOT_TOKEN", ""), os.getenv("WEBAPP_URL", ""), inventory, available,
-        user_lock, lambda user_id: enabled_modules(user_path_for(user_id)),
+        user_lock,
       ))
     except ValueError as exc:
       raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -303,7 +311,7 @@ def start_user(telegram_id: int, request: StartRequest, authorization: str | Non
 @app.get("/users/{telegram_id}/status")
 def user_status(telegram_id: int, authorization: str | None = Header(default=None)) -> dict:
   require_token(authorization)
-  return worker_status(telegram_id)
+  return {**worker_status(telegram_id), "modules": list(inventory.installed(telegram_id))}
 
 
 @app.get("/users/{telegram_id}/settings")
@@ -333,10 +341,10 @@ def apply_settings(
 
   with user_lock(telegram_id):
     try:
-      enabled = enabled_modules(user_path)
+      enabled = list(inventory.installed(telegram_id))
       desired = [item.id for item in request.modules] if request.modules is not None else enabled
       selected = validate_selection(catalog_dir, desired)
-      sources = prepare_module_sources(user_path, selected)
+      sources = prepare_module_sources(telegram_id, selected)
       modules_changed = bool(sources) or set(enabled) != set(selected)
       device_changed = False
       profile, language = None, None
@@ -365,12 +373,12 @@ def apply_settings(
 @app.post("/users/{telegram_id}/restart")
 def restart_user(telegram_id: int, authorization: str | None = Header(default=None)) -> dict:
   require_token(authorization)
-  user_path = registered_user_path(telegram_id)
+  registered_user_path(telegram_id)
 
   with user_lock(telegram_id):
     try:
-      selected = validate_selection(catalog_dir, enabled_modules(user_path) or [REQUIRED_MODULE])
-      sources = prepare_module_sources(user_path, selected, force=True)
+      selected = validate_selection(catalog_dir, list(inventory.installed(telegram_id)))
+      sources = prepare_module_sources(telegram_id, selected, force=True)
     except ValueError as exc:
       raise HTTPException(status_code=400, detail=str(exc)) from exc
     stop_worker(telegram_id)

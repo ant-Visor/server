@@ -31,7 +31,6 @@ async def notify_updates(
   available: dict[str, dict[str, str]],
   send: Callable[[int, str], Awaitable[None]],
   user_lock,
-  selected_modules: Callable[[int], list[str]],
 ) -> dict:
   result = {"sent": 0, "skipped": 0, "failed": []}
   # Read the user list once, but recheck each user's current selection under its lock.
@@ -40,10 +39,9 @@ async def notify_updates(
     with user_lock(user_id):
       installed = inventory.installed(user_id)
       notified = inventory.notified(user_id)
-      selected = set(selected_modules(user_id))
       updates = {
         name: available[name] for name, commit in installed.items()
-        if name in selected and name in available
+        if name in available
         and commit != available[name]["commit"]
         and notified.get(name) != available[name]["commit"]
       }
@@ -65,7 +63,7 @@ async def notify_updates(
 
 async def send_update_notifications(
   token: str, webapp_url: str, inventory: ModuleInventory, available: dict,
-  user_lock, selected_modules,
+  user_lock,
 ) -> dict:
   if not token or not webapp_url.startswith("https://"):
     raise ValueError("Для уведомлений нужны BOT_TOKEN и HTTPS WEBAPP_URL")
@@ -79,4 +77,4 @@ async def send_update_notifications(
       await bot.send_message(user_id, text, reply_markup=keyboard, parse_mode=None)
       await asyncio.sleep(0.05)
 
-    return await notify_updates(inventory, available, send, user_lock, selected_modules)
+    return await notify_updates(inventory, available, send, user_lock)

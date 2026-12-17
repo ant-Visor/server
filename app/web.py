@@ -138,7 +138,7 @@ async def status(init_data: Annotated[str, Header(alias="X-Telegram-Init-Data")]
   except Exception:
     logger.exception("Could not fetch worker status for %s", telegram_id)
     worker = {"status": record["status"]}
-  return {**record, "worker": worker}
+  return {**record, "modules": worker.get("modules", []), "worker": worker}
 
 
 @app.get("/api/settings")

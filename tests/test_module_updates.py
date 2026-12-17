@@ -72,6 +72,12 @@ class InventoryTests(unittest.TestCase):
       self.inventory.record(1, ["base"], {"base": "a"})
     self.assertEqual(self.inventory.inventory_path.read_text(), "{broken")
 
+  def test_selection_without_commit_is_rejected_without_partial_write(self):
+    self.inventory.record(1, ["base"], {"base": "a"})
+    with self.assertRaises(ValueError):
+      self.inventory.record(1, ["base", "spaceTW"], {})
+    self.assertEqual(self.inventory.installed(1), {"base": "a"})
+
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
   def setUp(self):
@@ -79,27 +85,23 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
     self.addCleanup(self.tmp.cleanup)
     self.inventory = ModuleInventory(Path(self.tmp.name))
     self.locks = {}
-    self.selection = {}
     self.available = {
       "base": {"commit": "b2", "message": "Base changes"},
       "spaceTW": {"commit": "s2", "message": "Fix notifications <test>"},
     }
 
   def user(self, user_id, revisions):
-    self.selection[user_id] = list(revisions)
     self.inventory.record(user_id, list(revisions), revisions)
 
   async def notify(self, send):
     return await notify_updates(
       self.inventory, self.available, send,
       lambda user: self.locks.setdefault(user, threading.Lock()),
-      lambda user: self.selection[user],
     )
 
   async def test_only_selected_outdated_modules_are_notified_once(self):
     self.user(1, {"base": "b1", "spaceTW": "s1"})
     self.user(2, {"base": "b2"})
-    self.selection[3] = ["spaceTW"]  # Legacy user without inventory: ignored.
     send = AsyncMock()
     result = await self.notify(send)
     self.assertEqual(result["sent"], 1)
@@ -111,9 +113,9 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
     await self.notify(send)
     send.assert_awaited_once()
 
-  async def test_removed_checkbox_prevents_notification_even_with_stale_inventory(self):
+  async def test_removing_module_from_inventory_prevents_notification(self):
     self.user(1, {"spaceTW": "s1"})
-    self.selection[1] = []
+    self.inventory.record(1, [], {})
     send = AsyncMock()
     await self.notify(send)
     send.assert_not_awaited()
@@ -199,6 +201,28 @@ class RestartTests(unittest.TestCase):
 
   def test_registration_records_commits(self):
     self.assertEqual(self.inventory.installed(5), {key: self.commits[key] for key in ("base", "spaceTW")})
+    self.assertFalse((self.user / "data/enabled-modules.json").exists())
+
+  def test_legacy_selection_file_cannot_override_central_inventory(self):
+    legacy = self.user / "data/enabled-modules.json"
+    legacy.write_text('["base", "extra"]', encoding="utf-8")
+    modules = {item["id"]: item for item in orchestrator.get_settings(5, "Bearer test")["modules"]}
+    self.assertTrue(modules["spaceTW"]["enabled"])
+    self.assertFalse(modules["extra"]["enabled"])
+    self.assertEqual(orchestrator.user_status(5, "Bearer test")["modules"], ["base", "spaceTW"])
+    orchestrator.restart_user(5, "Bearer test")
+    self.launch_mock.assert_called_once_with(5, ["base", "spaceTW"])
+    self.assertFalse((self.user / "modules/extra").exists())
+    self.assertEqual(legacy.read_text(), '["base", "extra"]')
+
+  def test_missing_inventory_does_not_fall_back_to_old_selection_file(self):
+    self.inventory.inventory_path.unlink()
+    (self.user / "data/enabled-modules.json").write_text('["base", "spaceTW"]', encoding="utf-8")
+    with self.assertRaises(HTTPException) as error:
+      orchestrator.restart_user(5, "Bearer test")
+    self.assertEqual(error.exception.status_code, 409)
+    self.worker.stop.assert_not_called()
+    self.launch_mock.assert_not_called()
 
   def test_restart_always_repairs_code_and_preserves_all_data(self):
     module = self.user / "modules/spaceTW"
@@ -318,6 +342,20 @@ class RestartTests(unittest.TestCase):
     self.assertEqual(snapshot.files[Path("__init__.py")], b"VALUE = 'initial'\n")
     self.assertNotIn(Path("state.json"), snapshot.files)
     self.assertNotIn(Path("untracked.py"), snapshot.files)
+
+
+class StatusTests(unittest.IsolatedAsyncioTestCase):
+  async def test_web_status_uses_inventory_selection_instead_of_control_db_cache(self):
+    from app import web
+    with patch.object(web, "_telegram_user", return_value=5), patch.object(
+      web.store, "get", new_callable=AsyncMock,
+      return_value={"status": "running", "modules": ["extra"]},
+    ), patch.object(
+      web.orchestrator, "user_status", new_callable=AsyncMock,
+      return_value={"status": "running", "modules": ["base", "spaceTW"]},
+    ):
+      result = await web.status("test")
+    self.assertEqual(result["modules"], ["base", "spaceTW"])
 
 
 @unittest.skipUnless(shutil.which("bash"), "Bash required")

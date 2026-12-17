@@ -54,7 +54,10 @@ class ModuleInventory:
     with self._lock:
       inventory = self._read(self.inventory_path)
       revisions = {**inventory.get(key, {}), **copied}
-      inventory[key] = {name: revisions[name] for name in selected if name in revisions}
+      missing = set(selected) - revisions.keys()
+      if missing:
+        raise ValueError(f"Missing installed commits: {', '.join(sorted(missing))}")
+      inventory[key] = {name: revisions[name] for name in selected}
       notifications = self._read(self.notifications_path)
       notifications[key] = {
         name: commit for name, commit in notifications.get(key, {}).items()

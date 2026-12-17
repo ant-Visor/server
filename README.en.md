@@ -122,7 +122,9 @@ state/module-notifications.json     last successfully delivered notifications
 
 A worker sees only its own two directories; the rest of its filesystem is read-only. Installation reads `.py` files from a specific committed revision in the local `modules/<id>/` repository, excluding `tests/`, hidden directories and `__pycache__/`. Code and recorded commits therefore agree even during a concurrent `git pull`. Uncommitted changes and untracked source files are not deployed. Each repository needs a commit containing a root `__init__.py`.
 
-Connected modules are recorded in `data/enabled-modules.json`. Per-user commits are stored in the central inventory, written only by the orchestrator under a lock with atomic JSON replacement. A commit identifies installed files; process readiness is reported separately. Saving an unchanged module selection preserves existing code; use Restart to refresh it.
+The single source for module selection and installed commits is `state/module-inventory.json`. Keys within a user's entry determine the checkboxes; values identify installed code. Settings, installation, restart and notifications all read this inventory, written only by the orchestrator under a lock with atomic JSON replacement. A commit identifies installed files; process readiness is reported separately. Saving an unchanged module selection preserves existing code; use Restart to refresh it.
+
+`users/<id>/data/enabled-modules.json` is no longer created or read. Old files may be deleted after updating server if those users are already in the inventory. A missing user entry is not recovered from the old file: restore the inventory backup or re-register the test account.
 
 Only the shared source and current user copies are kept; there is no separate old-release archive. Changes to Python dependencies still require updating and rebuilding the worker image.
 
