@@ -32,4 +32,4 @@ class OrchestratorClient:
     return await self._call("POST", f"/users/{telegram_id}/settings", 60, "Settings update failed", settings)
 
   async def restart(self, telegram_id: int) -> dict:
-    return await self._call("POST", f"/users/{telegram_id}/restart", 30, "Restart failed")
+    return await self._call("POST", f"/users/{telegram_id}/restart", 90, "Restart failed")

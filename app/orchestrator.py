@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import json
 import logging
@@ -12,8 +13,11 @@ from docker.types import Mount
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-from .catalog import REQUIRED_MODULE, validate_selection
+from .catalog import REQUIRED_MODULE, list_modules, validate_selection
 from .device_profiles import DEFAULT_DEVICE, DEFAULT_LANGUAGE, device_config
+from .module_inventory import ModuleInventory
+from .module_notifications import send_update_notifications
+from .module_sources import module_revision, snapshot_module
 from .user_modules import apply_modules, enabled_modules, module_state
 
 logging.basicConfig(level=logging.INFO)
@@ -27,9 +31,11 @@ host_skeleton_dir = os.getenv("HOST_SKELETON_DIR", "").rstrip("/\\")
 image_name = os.getenv("WORKER_IMAGE", "ub-worker:local")
 api_token = os.getenv("ORCHESTRATOR_TOKEN", "")
 docker_client = docker.from_env()
+inventory = ModuleInventory(Path(os.getenv("STATE_DIR", "/srv/ub/state")))
 
 _user_locks: dict[int, threading.Lock] = {}
 _locks_guard = threading.Lock()
+_notification_lock = threading.Lock()
 
 
 class StartRequest(BaseModel):
@@ -44,6 +50,10 @@ class SettingsRequest(BaseModel):
   device: str | None = None
   language: str | None = None
   modules: list[ModuleChoice] | None = None
+
+
+class NotifyRequest(BaseModel):
+  modules: list[str] | None = None
 
 
 def require_token(authorization: str | None) -> None:
@@ -82,8 +92,23 @@ def fix_permissions(user_path: Path) -> None:
     try:
       path.chmod(0o700 if path.is_dir() else 0o600)
       os.chown(path, 10001, 10001)
-    except (PermissionError, OSError):
-      logger.warning("Could not set owner/permissions for %s", path)
+    except OSError as exc:
+      raise RuntimeError(f"Не удалось выставить права: {path.name}") from exc
+
+
+def prepare_module_sources(user_path: Path, selected: list[str], force: bool = False) -> dict:
+  enabled = set(enabled_modules(user_path))
+  return {
+    name: snapshot_module(catalog_dir / name) for name in selected
+    if force or name not in enabled or not (user_path / "modules" / name / "__init__.py").is_file()
+  }
+
+
+def install_modules(telegram_id: int, selected: list[str], sources: dict, force: bool = False) -> None:
+  user_path = user_path_for(telegram_id)
+  apply_modules(catalog_dir, user_path, selected, sources=sources, force=force)
+  fix_permissions(user_path)
+  inventory.record(telegram_id, selected, {name: source.commit for name, source in sources.items()})
 
 
 def prepare_user(telegram_id: int, selected_modules: list[str]) -> None:
@@ -96,8 +121,8 @@ def prepare_user(telegram_id: int, selected_modules: list[str]) -> None:
     raise ValueError("Worker data is missing its configuration or Telegram session")
   (user_path / "modules").mkdir(parents=True, exist_ok=True)
 
-  apply_modules(catalog_dir, user_path, validated)
-  fix_permissions(user_path)
+  sources = prepare_module_sources(user_path, validated, force=True)
+  install_modules(telegram_id, validated, sources, force=True)
 
 
 def find_worker(telegram_id: int):
@@ -106,6 +131,17 @@ def find_worker(telegram_id: int):
     return docker_client.containers.get(name)
   except NotFound:
     return None
+
+
+def stop_worker(telegram_id: int) -> None:
+  worker = find_worker(telegram_id)
+  if worker is not None:
+    worker.reload()
+    if worker.status not in ("exited", "created", "dead"):
+      worker.stop(timeout=15)
+      worker.reload()
+      if worker.status not in ("exited", "dead"):
+        raise RuntimeError("Не удалось остановить userbot; файлы модулей не изменены")
 
 
 def launch_worker(telegram_id: int, modules: list[str]):
@@ -192,9 +228,52 @@ def user_lock(telegram_id: int) -> threading.Lock:
     return _user_locks.setdefault(telegram_id, threading.Lock())
 
 
+def settings_modules(telegram_id: int) -> list[dict]:
+  installed = inventory.installed(telegram_id)
+  modules = module_state(catalog_dir, user_path_for(telegram_id))
+  for module in modules:
+    name = module["id"]
+    try:
+      revision = module_revision(catalog_dir / name)
+      module.update(available=revision["commit"], message=revision["message"])
+    except ValueError:
+      module.update(available=None, message="", source_error=True)
+    module["installed"] = installed.get(name)
+    module["update_available"] = bool(
+      module["enabled"] and module["installed"] and module["available"]
+      and module["installed"] != module["available"]
+    )
+  return modules
+
+
 @app.get("/health")
 def health() -> dict:
   return {"status": "ok", "worker_image": image_name}
+
+
+@app.post("/modules/notify")
+def notify_modules(request: NotifyRequest, authorization: str | None = Header(default=None)) -> dict:
+  require_token(authorization)
+  with _notification_lock:
+    catalog = {module["id"] for module in list_modules(catalog_dir)}
+    selected = catalog if request.modules is None else set(request.modules)
+    unknown = selected - catalog
+    if unknown:
+      raise HTTPException(status_code=400, detail=f"Unknown module(s): {', '.join(sorted(unknown))}")
+    available, errors = {}, []
+    for name in sorted(selected):
+      try:
+        available[name] = module_revision(catalog_dir / name)
+      except ValueError:
+        errors.append(name)
+    try:
+      result = asyncio.run(send_update_notifications(
+        os.getenv("BOT_TOKEN", ""), os.getenv("WEBAPP_URL", ""), inventory, available,
+        user_lock, lambda user_id: enabled_modules(user_path_for(user_id)),
+      ))
+    except ValueError as exc:
+      raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**result, "source_errors": errors}
 
 
 @app.post("/users/{telegram_id}/start")
@@ -213,6 +292,7 @@ def start_user(telegram_id: int, request: StartRequest, authorization: str | Non
         return {"status": "running", "container": worker.name}
 
     try:
+      stop_worker(telegram_id)
       prepare_user(telegram_id, validated)
     except ValueError as exc:
       raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -235,12 +315,13 @@ def get_settings(telegram_id: int, authorization: str | None = Header(default=No
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   if not is_registered(user_path):
     return {"registered": False}
-  return {
-    "registered": True,
-    "device": current_device(user_path),
-    "modules": module_state(catalog_dir, user_path),
-    "worker": worker_status(telegram_id),
-  }
+  with user_lock(telegram_id):
+    return {
+      "registered": True,
+      "device": current_device(user_path),
+      "modules": settings_modules(telegram_id),
+      "worker": worker_status(telegram_id),
+    }
 
 
 @app.post("/users/{telegram_id}/settings")
@@ -251,24 +332,34 @@ def apply_settings(
   user_path = registered_user_path(telegram_id)
 
   with user_lock(telegram_id):
-    changed = False
     try:
+      enabled = enabled_modules(user_path)
+      desired = [item.id for item in request.modules] if request.modules is not None else enabled
+      selected = validate_selection(catalog_dir, desired)
+      sources = prepare_module_sources(user_path, selected)
+      modules_changed = bool(sources) or set(enabled) != set(selected)
+      device_changed = False
+      profile, language = None, None
       if request.device is not None or request.language is not None:
         current = current_device(user_path)
-        changed |= write_device(
-          user_path, request.device or current["profile"], request.language or current["language"]
-        )
-      if request.modules is not None:
-        desired = [item.id for item in request.modules]
-        changed |= apply_modules(catalog_dir, user_path, desired)
+        profile = request.device or current["profile"]
+        language = request.language or current["language"]
+        config = json.loads((user_path / "data" / "config.json").read_text(encoding="utf-8"))
+        device_changed = config.get("device") != device_config(profile, language)
     except ValueError as exc:
       raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    fix_permissions(user_path)
-    enabled = enabled_modules(user_path)
+    changed = modules_changed or device_changed
     if changed:
-      launch_worker(telegram_id, enabled)
-  return {"changed": changed, "modules": enabled, "worker": worker_status(telegram_id)}
+      stop_worker(telegram_id)
+      if device_changed:
+        write_device(user_path, profile, language)
+      if modules_changed:
+        install_modules(telegram_id, selected, sources)
+      else:
+        fix_permissions(user_path)
+      launch_worker(telegram_id, selected)
+    return {"changed": changed, "modules": selected, "worker": worker_status(telegram_id)}
 
 
 @app.post("/users/{telegram_id}/restart")
@@ -277,9 +368,12 @@ def restart_user(telegram_id: int, authorization: str | None = Header(default=No
   user_path = registered_user_path(telegram_id)
 
   with user_lock(telegram_id):
-    worker = find_worker(telegram_id)
-    if worker is None:
-      launch_worker(telegram_id, enabled_modules(user_path) or [REQUIRED_MODULE])
-    else:
-      worker.restart(timeout=10)
-  return worker_status(telegram_id)
+    try:
+      selected = validate_selection(catalog_dir, enabled_modules(user_path) or [REQUIRED_MODULE])
+      sources = prepare_module_sources(user_path, selected, force=True)
+    except ValueError as exc:
+      raise HTTPException(status_code=400, detail=str(exc)) from exc
+    stop_worker(telegram_id)
+    install_modules(telegram_id, selected, sources, force=True)
+    launch_worker(telegram_id, selected)
+    return worker_status(telegram_id)

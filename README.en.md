@@ -51,7 +51,7 @@ Web listens on `127.0.0.1:8080` only; Caddy exposes it. After changing `WEBAPP_U
 
 ### Modules
 
-A module is its own repository cloned into `modules/`. Its sources live at the repository root:
+A module is its own Git repository cloned into `modules/`. Installation requires a commit with its sources at the repository root:
 
 ```text
 modules/<id>/__init__.py   (and the module's other .py files)
@@ -65,7 +65,29 @@ The list offered to users is the content of `modules/`: each directory with an `
 ./update.sh
 ```
 
-Runs `git pull --ff-only` in server, skeleton and every repository in `modules/`, rebuilds images (cached unless dependencies changed) and restarts `web`, `bot`, `orchestrator`. It neither restarts user workers nor updates code in `users/<id>/modules/`. Updates for already installed user modules are deferred. To restart all workers: `docker restart $(docker ps -q --filter label=ub.managed=true)`; this reloads the shared skeleton and existing per-user module copies.
+Updates server and skeleton, rebuilds images and restarts the control services. Then calls `update_modules.sh` to update the shared module catalog and send notifications. Running user workers and their code copies are not changed.
+
+Update modules only:
+
+```sh
+bash update_modules.sh           # all repositories in modules/
+bash update_modules.sh spaceTW   # one module, or list several names
+```
+
+For a nonstandard catalog path, pass the same path used by compose: `MODULES_DIR=../modules bash update_modules.sh`.
+
+The script runs `git pull --ff-only` and asks the orchestrator to notify users. Comparison uses user inventory, not just changes during this pull, so rerunning retries unsuccessful notifications. Successfully sent notifications are not repeated on normal reruns. Other repositories and recipients continue after individual failures; the script returns a nonzero exit code if any failed.
+
+If the catalog was already pulled manually, only check and notify:
+
+```sh
+docker compose exec -T orchestrator python -m app.module_admin
+docker compose exec -T orchestrator python -m app.module_admin spaceTW
+```
+
+A future GitHub Action can call `bash update_modules.sh spaceTW` over SSH. Notifications include changed connected modules, commit subjects and a Settings button. `.unload` does not unsubscribe: saved module checkboxes determine recipients.
+
+First deployment requires `docker compose up -d --build`: the orchestrator image now includes Git and mounts `state/`. Re-register old test users; there is no automatic inventory migration.
 
 When switching from the versioned catalog, update server and the base/spaceTW repositories together: `__init__.py` must now live directly in `modules/<id>/`. Existing per-user directories are already flat and need no data migration. The old `data/installed-modules.json` is no longer used.
 
@@ -80,19 +102,29 @@ The choice is saved in `users/<id>/data/config.json` (`device` block) and `skele
 `/start` sends two buttons to the user: "Регистрация" (registration) and "Настройки" (settings). Settings opens a page (Mini App, `?page=set`) for a connected account; if the user is not registered yet, the page asks to register first. The page offers:
 
 - change device and language (values are written to `data/config.json`, the container is recreated, the session is kept);
-- restart the userbot container;
+- "Перезапустить" (Restart), with the hint "Обновление модулей из источника": always recopy all connected module code, even if commits match, then start the container;
 - modules: connect new modules from `modules/` and delete unneeded ones. Saving settings does not update already connected modules. A deselected module is deleted from the user's folder together with its data, after a confirmation on the page. `base` cannot be removed.
 
 To temporarily switch a module off or reload it, use `.unload <name>` and `.load <name>` in Telegram. `.load` reloads the user's copy; it does not fetch code from the shared catalog or Git.
+
+Restart uses the saved selection: stop worker → replace code and set uid 10001 permissions → record commits → start worker. Databases, configuration, state and the Telegram session are preserved. Previously unloaded modules load again on startup. The page waits for worker readiness and reports success, failure or a still-pending startup.
+
+If copying or permissions fail, new commits are not recorded and the worker stays stopped. Fix the problem and press Restart again. A plain `docker restart` does not refresh files.
 
 ## Storage
 
 ```text
 users/<telegram_id>/data/            Telethon session, api credentials
 users/<telegram_id>/modules/<id>/    module source and its data (config, state, DB)
+state/module-inventory.json         {user_id: {module_id: git_commit}}
+state/module-notifications.json     last successfully delivered notifications
 ```
 
-A worker sees only its own two directories; the rest of its filesystem is read-only. Installation copies the selected modules' `.py` files from `modules/<id>/` into the user's directory, excluding `tests/`, hidden directories and `__pycache__/`. Connected modules are recorded in `data/enabled-modules.json`. Applying the same selection again preserves existing copies and data.
+A worker sees only its own two directories; the rest of its filesystem is read-only. Installation reads `.py` files from a specific committed revision in the local `modules/<id>/` repository, excluding `tests/`, hidden directories and `__pycache__/`. Code and recorded commits therefore agree even during a concurrent `git pull`. Uncommitted changes and untracked source files are not deployed. Each repository needs a commit containing a root `__init__.py`.
+
+Connected modules are recorded in `data/enabled-modules.json`. Per-user commits are stored in the central inventory, written only by the orchestrator under a lock with atomic JSON replacement. A commit identifies installed files; process readiness is reported separately. Saving an unchanged module selection preserves existing code; use Restart to refresh it.
+
+Only the shared source and current user copies are kept; there is no separate old-release archive. Changes to Python dependencies still require updating and rebuilding the worker image.
 
 ## Reinstall
 

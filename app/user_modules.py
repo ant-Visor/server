@@ -1,8 +1,12 @@
 import json
 import shutil
+import os
+import tempfile
 from pathlib import Path
 
 from .catalog import list_modules, validate_selection
+from .module_inventory import write_json
+from .module_sources import ModuleSource, is_module_code
 
 LEGACY_PARKED_DIR = ".disabled"
 
@@ -33,33 +37,49 @@ def module_state(catalog_dir: Path, user_path: Path) -> list[dict]:
   return state
 
 
-def _install(catalog_dir: Path, user_path: Path, module_id: str) -> None:
+def _install(catalog_dir: Path, user_path: Path, module_id: str, source: ModuleSource | None = None) -> None:
   destination = user_path / "modules" / module_id
   destination.mkdir(parents=True, exist_ok=True)
 
-  # only module code is replaced; config, state and databases stay
-  for old_file in destination.rglob("*.py"):
-    old_file.unlink()
-  source = catalog_dir / module_id
-  for source_file in source.rglob("*.py"):
-    relative = source_file.relative_to(source)
-    if relative.parts[0] == "tests" or any(
-      part.startswith(".") or part == "__pycache__" for part in relative.parts[:-1]
-    ):
-      continue
+  source_dir = catalog_dir / module_id
+  files = source.files if source is not None else {
+    file.relative_to(source_dir): file.read_bytes()
+    for file in source_dir.rglob("*.py")
+    if is_module_code(file.relative_to(source_dir))
+  }
+  # Only code is replaced. A failed copy leaves the worker stopped and can be retried.
+  for relative, content in files.items():
     target = destination / relative
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source_file, target)
+    temporary = None
+    try:
+      with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as file:
+        temporary = Path(file.name)
+        file.write(content)
+      os.replace(temporary, target)
+    finally:
+      if temporary is not None:
+        temporary.unlink(missing_ok=True)
+  for old_file in destination.rglob("*.py"):
+    if old_file.relative_to(destination) not in files:
+      old_file.unlink()
+  for pattern in ("*.pyc", "*.pyo"):
+    for cache in destination.rglob(pattern):
+      cache.unlink()
 
 
 def _remove(user_path: Path, module_id: str) -> None:
   """Delete the module folder together with its data (config, state, databases)."""
   modules_dir = user_path / "modules"
-  shutil.rmtree(modules_dir / module_id, ignore_errors=True)
-  shutil.rmtree(modules_dir / LEGACY_PARKED_DIR / module_id, ignore_errors=True)
+  for path in (modules_dir / module_id, modules_dir / LEGACY_PARKED_DIR / module_id):
+    if path.exists():
+      shutil.rmtree(path)
 
 
-def apply_modules(catalog_dir: Path, user_path: Path, desired: list[str]) -> bool:
+def apply_modules(
+  catalog_dir: Path, user_path: Path, desired: list[str],
+  sources: dict[str, ModuleSource] | None = None, force: bool = False,
+) -> bool:
   """Connect selected modules, keeping existing user copies as they are.
 
   `base` is always kept. Deselected modules are deleted from the user's folder with their data.
@@ -70,9 +90,9 @@ def apply_modules(catalog_dir: Path, user_path: Path, desired: list[str]) -> boo
 
   changed = False
   for module_id in targets:
-    if module_id in enabled and (user_path / "modules" / module_id / "__init__.py").is_file():
+    if not force and module_id in enabled and (user_path / "modules" / module_id / "__init__.py").is_file():
       continue
-    _install(catalog_dir, user_path, module_id)
+    _install(catalog_dir, user_path, module_id, sources[module_id] if sources is not None else None)
     changed = True
   for module_id in enabled - set(targets):
     _remove(user_path, module_id)
@@ -80,5 +100,5 @@ def apply_modules(catalog_dir: Path, user_path: Path, desired: list[str]) -> boo
 
   data_dir = user_path / "data"
   data_dir.mkdir(parents=True, exist_ok=True)
-  (data_dir / "enabled-modules.json").write_text(json.dumps(targets, indent=2), encoding="utf-8")
+  write_json(data_dir / "enabled-modules.json", targets)
   return changed

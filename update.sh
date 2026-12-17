@@ -7,10 +7,9 @@ main() {
   before=$(git rev-parse HEAD)
   git pull --ff-only
 
-  for repo in skeleton modules/*/; do
-    [ -d "$repo/.git" ] || continue
-    git -C "$repo" pull --ff-only || echo "не обновлён: $repo" >&2
-  done
+  if [ -d skeleton/.git ]; then
+    git -C skeleton pull --ff-only
+  fi
 
   # образ пересобирается только при изменении skeleton/requirements.txt, иначе берётся кэш
   docker compose build worker-image
@@ -20,6 +19,7 @@ main() {
     docker compose restart web bot orchestrator
   fi
 
+  bash ./update_modules.sh
   echo "Готово. Воркеры не перезапущены, пользовательские копии модулей не обновлены."
 }
 

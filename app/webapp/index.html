@@ -70,7 +70,8 @@
     <section class="card" id="settings" hidden>
       <h2>Настройки userbot</h2>
       <div class="notice" id="set-status"></div>
-      <button id="set-restart">Перезапустить userbot</button>
+      <button id="set-restart">Перезапустить</button>
+      <p class="hint">Обновление модулей из источника. Код всех подключённых модулей будет скопирован заново из папки сервера; данные и сессия сохраняются. Используется сохранённый выбор модулей.</p>
       <h2 class="spaced">Устройство</h2>
       <label for="set-device-type">Тип</label>
       <select id="set-device-type"></select>
@@ -287,8 +288,20 @@
         label.append(document.createTextNode(module.id));
         const info = document.createElement("small");
         info.textContent = module.enabled ? "подключён" : "не подключён";
+        if (module.enabled && module.source_error) {
+          info.textContent += " · источник недоступен";
+        } else if (module.update_available) {
+          info.textContent += ` · доступно обновление ${module.available.slice(0, 7)}`;
+        } else if (module.enabled && module.installed) {
+          info.textContent += ` · ${module.installed.slice(0, 7)}`;
+        }
         row.dataset.enabled = module.enabled ? "1" : "";
         label.append(info);
+        if (module.update_available && module.message) {
+          const message = document.createElement("small");
+          message.textContent = module.message;
+          label.append(message);
+        }
         row.append(checkbox, label);
         root.append(row);
       }
@@ -317,6 +330,7 @@
         document.querySelector("#set-language"), result.device.profile, result.device.language,
       );
       renderSettingsModules(result.modules);
+      return result;
     }
 
     function confirmAction(message) {
@@ -365,16 +379,33 @@
 
     document.querySelector("#set-restart").addEventListener("click", async () => {
       const button = document.querySelector("#set-restart");
+      const applyButton = document.querySelector("#set-apply");
       button.disabled = true;
-      showSet("Перезапускаю…");
+      applyButton.disabled = true;
+      showSet("Обновляю модули из источника и перезапускаю…");
       try {
         await request("/api/restart", {});
-        showSet("Userbot перезапускается.", "ok");
-        await loadSettings();
+        showSet("Файлы обновлены. Ожидаю запуска userbot…");
+        let ready = false;
+        for (let attempt = 0; attempt < 30; attempt++) {
+          const result = await loadSettings();
+          const worker = result?.worker;
+          if (worker?.status === "running" && worker.health === "healthy") {
+            ready = true;
+            break;
+          }
+          if (["exited", "dead", "not_started"].includes(worker?.status) || worker?.health === "unhealthy") {
+            throw new Error("Файлы обновлены, но userbot не запустился. Обратитесь к администратору.");
+          }
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+        showSet(ready ? "Модули обновлены, userbot запущен." : "Файлы обновлены, запуск пока не подтверждён. Откройте настройки позже.", ready ? "ok" : "");
       } catch (error) {
         showSet(error.message, "error");
+      } finally {
+        button.disabled = false;
+        applyButton.disabled = false;
       }
-      button.disabled = false;
     });
 
     if (new URLSearchParams(location.search).get("page") === "set") {

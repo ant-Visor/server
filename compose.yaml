@@ -102,9 +102,11 @@ services:
     environment:
       USERS_DIR: /srv/ub/users
       CATALOG_DIR: /opt/ub-module-catalog
+      STATE_DIR: /srv/ub/state
     volumes:
       - ./app:/app/app:ro
       - ./users:/srv/ub/users
+      - ./state:/srv/ub/state
       - ${MODULES_DIR:-./modules}:/opt/ub-module-catalog:ro
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
