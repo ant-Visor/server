@@ -19,8 +19,11 @@ class OrchestratorClient:
           raise RuntimeError(payload.get("detail", error))
         return payload
 
-  async def start_user(self, telegram_id: int, modules: list[str]) -> dict:
-    return await self._call("POST", f"/users/{telegram_id}/start", 30, "Worker start failed", {"modules": modules})
+  async def replace_session(self, telegram_id: int, device: str, language: str) -> dict:
+    return await self._call(
+      "POST", f"/users/{telegram_id}/session", 60, "Session replacement failed",
+      {"device": device, "language": language},
+    )
 
   async def user_status(self, telegram_id: int) -> dict:
     return await self._call("GET", f"/users/{telegram_id}/status", 10, "Worker status failed")

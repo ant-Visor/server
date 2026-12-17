@@ -29,7 +29,7 @@ async def start(message: Message) -> None:
     [InlineKeyboardButton(text="Настройки", web_app=WebAppInfo(url=f"{settings.webapp_url}/?page=set"))],
   ])
   await message.answer(
-    "Регистрация: подключить Telegram-аккаунт и выбрать модули.\nНастройки: устройство, язык, модули и перезапуск userbot (после регистрации).",
+    "Регистрация: создать новую сессию Telegram с выбором устройства и языка.\nНастройки: выбрать модули, изменить устройство и запустить userbot с сохранённой сессией.",
     reply_markup=keyboard,
   )
 

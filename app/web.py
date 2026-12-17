@@ -4,10 +4,10 @@ from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from .auth import AuthManager
-from .catalog import list_modules, validate_selection
+from .catalog import list_modules
 from .device_profiles import DEFAULT_DEVICE, DEFAULT_LANGUAGE, device_catalog
 from .orchestrator_client import OrchestratorClient
 from .security import InvalidWebAppData, verify_webapp_init_data
@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 settings = load_settings()
 store = UserStore(settings.control_db)
 orchestrator = OrchestratorClient(settings.orchestrator_url, settings.orchestrator_token)
-auth_manager = AuthManager(settings, store, orchestrator)
+auth_manager = AuthManager(settings, orchestrator)
 app = FastAPI(title="UB registration", docs_url=None, redoc_url=None)
 web_root = Path(__file__).parent / "webapp"
 
@@ -26,7 +26,6 @@ web_root = Path(__file__).parent / "webapp"
 class AuthStart(BaseModel):
   init_data: str
   phone: str
-  modules: list[str] = Field(default_factory=lambda: ["base", "spaceTW"])
   device: str = DEFAULT_DEVICE
   language: str = DEFAULT_LANGUAGE
 
@@ -97,8 +96,7 @@ async def devices(init_data: Annotated[str, Header(alias="X-Telegram-Init-Data")
 async def auth_start(request: AuthStart) -> dict:
   telegram_id = _telegram_user(request.init_data)
   try:
-    selected = validate_selection(settings.catalog_dir, request.modules)
-    return await auth_manager.start(telegram_id, request.phone, selected, request.device, request.language)
+    return await auth_manager.start(telegram_id, request.phone, request.device, request.language)
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   except RuntimeError as exc:
@@ -132,7 +130,7 @@ async def status(init_data: Annotated[str, Header(alias="X-Telegram-Init-Data")]
   telegram_id = _telegram_user(init_data)
   record = await store.get(telegram_id)
   if record is None:
-    return {"status": "not_registered", "modules": ["base", "spaceTW"]}
+    return {"status": "not_registered", "modules": []}
   try:
     worker = await orchestrator.user_status(telegram_id)
   except Exception:
@@ -161,8 +159,6 @@ async def apply_settings(request: SettingsApply) -> dict:
     result = await orchestrator.apply_settings(telegram_id, payload)
   except RuntimeError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
-  if result.get("changed") and await store.get(telegram_id) is not None:
-    await store.set(telegram_id, result["worker"].get("status", "starting"), result["modules"])
   return result
 
 

@@ -1,11 +1,8 @@
 import asyncio
-import json
 import logging
-import os
 import shutil
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 from telethon import TelegramClient
 from telethon.errors import (
@@ -16,11 +13,9 @@ from telethon.errors import (
   SessionPasswordNeededError,
 )
 
-from .catalog import validate_selection
 from .device_profiles import DEFAULT_DEVICE, DEFAULT_LANGUAGE, device_client_options, device_config
 from .orchestrator_client import OrchestratorClient
 from .settings import Settings
-from .storage import UserStore
 
 logger = logging.getLogger(__name__)
 
@@ -30,22 +25,20 @@ class PendingLogin:
   client: TelegramClient
   phone: str
   phone_code_hash: str
-  modules: list[str]
   device: dict
   expires_at: float
   needs_password: bool = False
 
 
 class AuthManager:
-  def __init__(self, settings: Settings, store: UserStore, orchestrator: OrchestratorClient):
+  def __init__(self, settings: Settings, orchestrator: OrchestratorClient):
     self.settings = settings
-    self.store = store
     self.orchestrator = orchestrator
     self.pending: dict[int, PendingLogin] = {}
     self.lock = asyncio.Lock()
 
   async def start(
-    self, telegram_id: int, phone: str, modules: list[str],
+    self, telegram_id: int, phone: str,
     device: str = DEFAULT_DEVICE, language: str = DEFAULT_LANGUAGE,
   ) -> dict:
     if not self.settings.api_id or not self.settings.api_hash:
@@ -53,7 +46,6 @@ class AuthManager:
     phone = phone.strip().removeprefix("+")
     if not phone.isascii() or not phone.isdecimal() or not 8 <= len(phone) <= 15:
       raise ValueError("Введите номер с кодом страны, например 380501234567 или +380501234567")
-    modules = validate_selection(self.settings.catalog_dir, modules)
     device_options = device_client_options(device, language)
 
     async with self.lock:
@@ -63,10 +55,6 @@ class AuthManager:
         raise ValueError(f"Код уже запрошен. Введите его или повторите запрос через {remaining} сек.")
 
       user_dir = self.settings.users_dir / str(telegram_id)
-      final_session = user_dir / "data" / "session.session"
-      if final_session.exists():
-        raise ValueError("Для этого Telegram-аккаунта регистрация уже выполнена")
-
       auth_dir = user_dir / ".auth"
       auth_dir.mkdir(parents=True, exist_ok=True)
       for old_file in auth_dir.glob("login.session*"):
@@ -90,7 +78,6 @@ class AuthManager:
         client=client,
         phone=phone,
         phone_code_hash=sent_code.phone_code_hash,
-        modules=modules,
         device=device_config(device, language),
         expires_at=time.monotonic() + 600,
       )
@@ -157,47 +144,24 @@ class AuthManager:
     await pending.client.disconnect()
 
     user_dir = self.settings.users_dir / str(telegram_id)
-    data_dir = user_dir / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
     auth_session = user_dir / ".auth" / "login.session"
-    session_path = data_dir / "session.session"
     if not auth_session.is_file():
       self.pending.pop(telegram_id, None)
       raise RuntimeError("Telegram authorization succeeded but the session file was not created")
-    os.replace(auth_session, session_path)
-    shutil.rmtree(user_dir / ".auth", ignore_errors=True)
-    session_path.chmod(0o600)
-
-    config_path = data_dir / "config.json"
-    config_tmp = data_dir / ".config.json.tmp"
-    config_tmp.write_text(json.dumps({
-      "api_id": self.settings.api_id,
-      "api_hash": self.settings.api_hash,
-      "device": pending.device,
-    }, indent=2), encoding="utf-8")
-    config_tmp.chmod(0o600)
-    os.replace(config_tmp, config_path)
-    data_dir.chmod(0o700)
-
-    self.pending.pop(telegram_id, None)
-    await self.store.set(telegram_id, "starting", pending.modules)
     try:
-      worker = await self.orchestrator.start_user(telegram_id, pending.modules)
+      await self.orchestrator.replace_session(
+        telegram_id, pending.device["profile"], pending.device["language"],
+      )
     except Exception as exc:
-      logger.exception("Could not start user worker %s", telegram_id)
-      await self.store.set(telegram_id, "error", pending.modules, str(exc))
-      return {
-        "status": "error",
-        "message": "Авторизация прошла, но worker не запустился. Администратор может повторно запустить его.",
-        "telegram_user": user.username or user.first_name,
-      }
-
-    await self.store.set(telegram_id, worker["status"], pending.modules)
+      logger.exception("Could not save session for user %s", telegram_id)
+      raise RuntimeError("Вход выполнен, но сессию не удалось сохранить. Повторите регистрацию.") from exc
+    finally:
+      self.pending.pop(telegram_id, None)
+    shutil.rmtree(user_dir / ".auth", ignore_errors=True)
     return {
-      "status": worker["status"],
-      "message": "Авторизация успешна, userbot запускается",
+      "status": "session_saved",
+      "message": "Сессия сохранена. Выберите модули и запустите userbot в настройках",
       "telegram_user": user.username or user.first_name,
-      "modules": pending.modules,
     }
 
   async def _discard(self, telegram_id: int) -> None:

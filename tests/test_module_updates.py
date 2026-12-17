@@ -1,6 +1,7 @@
 import importlib
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -42,7 +43,7 @@ class InventoryTests(unittest.TestCase):
     self.tmp = tempfile.TemporaryDirectory()
     self.addCleanup(self.tmp.cleanup)
     self.root = Path(self.tmp.name)
-    self.inventory = ModuleInventory(self.root)
+    self.inventory = ModuleInventory(self.root / "control.sqlite3")
 
   def test_concurrent_users_do_not_overwrite_each_other(self):
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -58,19 +59,23 @@ class InventoryTests(unittest.TestCase):
     self.assertEqual(self.inventory.installed(1), {"base": "a", "extra": "d"})
     self.assertEqual(self.inventory.notified(1), {})
 
-  def test_failed_atomic_write_keeps_previous_inventory(self):
+  def test_failed_transaction_keeps_previous_inventory(self):
     self.inventory.record(1, ["base"], {"base": "a"})
-    with patch("app.module_inventory.os.replace", side_effect=OSError("disk error")):
-      with self.assertRaises(OSError):
-        self.inventory.record(2, ["base"], {"base": "b"})
+    with self.inventory.connect() as db:
+      db.execute("""
+        CREATE TRIGGER reject_user BEFORE INSERT ON user_modules WHEN NEW.user_id=2
+        BEGIN SELECT RAISE(ABORT, 'write failed'); END
+      """)
+    with self.assertRaises(sqlite3.IntegrityError):
+      self.inventory.record(2, ["base"], {"base": "b"})
     self.assertEqual(self.inventory.users(), {"1": {"base": "a"}})
-    self.assertEqual({p.name for p in self.root.iterdir()}, {"module-inventory.json", "module-notifications.json"})
+    self.assertFalse(list(self.root.glob("*.json")))
 
   def test_corrupt_inventory_is_not_silently_reset(self):
-    self.inventory.inventory_path.write_text("{broken", encoding="utf-8")
-    with self.assertRaises(ValueError):
+    self.inventory.database.write_text("broken database", encoding="utf-8")
+    with self.assertRaises(sqlite3.DatabaseError):
       self.inventory.record(1, ["base"], {"base": "a"})
-    self.assertEqual(self.inventory.inventory_path.read_text(), "{broken")
+    self.assertEqual(self.inventory.database.read_text(), "broken database")
 
   def test_selection_without_commit_is_rejected_without_partial_write(self):
     self.inventory.record(1, ["base"], {"base": "a"})
@@ -83,7 +88,7 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
   def setUp(self):
     self.tmp = tempfile.TemporaryDirectory()
     self.addCleanup(self.tmp.cleanup)
-    self.inventory = ModuleInventory(Path(self.tmp.name))
+    self.inventory = ModuleInventory(Path(self.tmp.name) / "control.sqlite3")
     self.locks = {}
     self.available = {
       "base": {"commit": "b2", "message": "Base changes"},
@@ -163,7 +168,7 @@ class RestartTests(unittest.TestCase):
     (self.user / "data").mkdir(parents=True)
     (self.user / "data/config.json").write_text('{"api_id":1}', encoding="utf-8")
     (self.user / "data/session.session").write_bytes(b"session")
-    self.inventory = ModuleInventory(self.root / "state")
+    self.inventory = ModuleInventory(self.root / "state/control.sqlite3")
     patches = patch.multiple(
       orchestrator,
       users_dir=self.root / "users", catalog_dir=self.catalog,
@@ -175,7 +180,11 @@ class RestartTests(unittest.TestCase):
     self.permissions = patch.object(orchestrator, "fix_permissions")
     self.permissions.start()
     self.addCleanup(self.permissions.stop)
-    orchestrator.prepare_user(5, ["spaceTW"])
+    sources = orchestrator.prepare_module_sources(5, ["base", "spaceTW"], force=True)
+    orchestrator.install_modules(5, ["base", "spaceTW"], sources, force=True)
+    self.session_check = patch.object(orchestrator, "check_saved_session")
+    self.session_check.start()
+    self.addCleanup(self.session_check.stop)
     self.worker = Mock(status="running", attrs={"State": {"Health": {"Status": "starting"}}})
     self.worker.name = "ub-user-5"
     self.worker.stop.side_effect = lambda **kwargs: setattr(self.worker, "status", "exited")
@@ -199,7 +208,7 @@ class RestartTests(unittest.TestCase):
     git(source, "commit", "-m", "Changed code")
     return git(source, "rev-parse", "HEAD")
 
-  def test_registration_records_commits(self):
+  def test_module_installation_records_commits(self):
     self.assertEqual(self.inventory.installed(5), {key: self.commits[key] for key in ("base", "spaceTW")})
     self.assertFalse((self.user / "data/enabled-modules.json").exists())
 
@@ -215,14 +224,15 @@ class RestartTests(unittest.TestCase):
     self.assertFalse((self.user / "modules/extra").exists())
     self.assertEqual(legacy.read_text(), '["base", "extra"]')
 
-  def test_missing_inventory_does_not_fall_back_to_old_selection_file(self):
-    self.inventory.inventory_path.unlink()
+  def test_returning_user_selects_modules_again_despite_old_files(self):
+    self.inventory.delete_user(5)
     (self.user / "data/enabled-modules.json").write_text('["base", "spaceTW"]', encoding="utf-8")
-    with self.assertRaises(HTTPException) as error:
-      orchestrator.restart_user(5, "Bearer test")
-    self.assertEqual(error.exception.status_code, 409)
-    self.worker.stop.assert_not_called()
-    self.launch_mock.assert_not_called()
+    modules = orchestrator.get_settings(5, "Bearer test")["modules"]
+    self.assertFalse(any(item["enabled"] for item in modules))
+    self.assertEqual(self.inventory.installed(5), {})
+    orchestrator.restart_user(5, "Bearer test")
+    self.launch_mock.assert_called_once_with(5, ["base"])
+    self.assertTrue((self.user / "modules/spaceTW/__init__.py").is_file())
 
   def test_restart_always_repairs_code_and_preserves_all_data(self):
     module = self.user / "modules/spaceTW"

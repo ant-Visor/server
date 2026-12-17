@@ -102,7 +102,6 @@ services:
     environment:
       USERS_DIR: /srv/ub/users
       CATALOG_DIR: /opt/ub-module-catalog
-      STATE_DIR: /srv/ub/state
     volumes:
       - ./app:/app/app:ro
       - ./users:/srv/ub/users

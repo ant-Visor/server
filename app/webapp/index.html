@@ -39,11 +39,10 @@
   <main>
     <div class="eyebrow">UB · Server userbot</div>
     <h1>Подключить аккаунт</h1>
-    <p class="intro">Сессия Telegram будет сохранена в изолированном каталоге и запущена в отдельном worker-контейнере.</p>
+    <p class="intro">Регистрация создаёт новую сессию Telegram или заменяет сохранённую. Выбор модулей и запуск userbot — в настройках.</p>
 
     <section class="card" id="registration">
-      <h2>1. Модули</h2>
-      <div id="modules"><div class="hint">Загружаю каталог модулей…</div></div>
+      <h2>Вход в Telegram</h2>
       <label for="phone">Телефон Telegram с кодом страны (с + или без)</label>
       <input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="380501234567">
       <label for="device-type">Устройство для входа</label>
@@ -65,11 +64,13 @@
       </div>
       <p class="hint">Код и пароль используются только для авторизации и не записываются в логи.</p>
       <div class="notice" id="notice" role="status"></div>
+      <p id="open-settings" hidden><a href="?page=set">Открыть настройки</a></p>
     </section>
 
     <section class="card" id="settings" hidden>
       <h2>Настройки userbot</h2>
       <div class="notice" id="set-status"></div>
+      <p id="open-registration" hidden><a href="./">Регистрация — создать новую сессию</a></p>
       <button id="set-restart">Перезапустить</button>
       <p class="hint">Обновление модулей из источника. Код всех подключённых модулей будет скопирован заново из папки сервера; данные и сессия сохраняются. Используется сохранённый выбор модулей.</p>
       <h2 class="spaced">Устройство</h2>
@@ -126,39 +127,6 @@
       return readResponse(response);
     }
 
-    async function loadModules() {
-      if (!initData) {
-        show("Откройте эту страницу из Telegram через кнопку бота.", "error");
-        document.querySelector("#modules").textContent = "Нет подтверждённых данных Telegram";
-        sendButton.disabled = true;
-        return;
-      }
-      try {
-        const response = await fetch("/api/modules", { headers: { "X-Telegram-Init-Data": initData } });
-        const modules = await readResponse(response);
-        const root = document.querySelector("#modules");
-        root.replaceChildren();
-        for (const module of modules) {
-          const row = document.createElement("div");
-          row.className = "module";
-          const checkbox = document.createElement("input");
-          checkbox.type = "checkbox";
-          checkbox.name = "module";
-          checkbox.value = module.id;
-          checkbox.checked = module.required;
-          checkbox.disabled = module.required;
-          const label = document.createElement("label");
-          label.append(document.createTextNode(module.name));
-          row.append(checkbox, label);
-          root.append(row);
-        }
-        sendButton.disabled = false;
-      } catch (error) {
-        document.querySelector("#modules").textContent = "Каталог модулей недоступен";
-        show(error.message, "error");
-      }
-    }
-
     let deviceTypes = [];
     let languages = [];
     let deviceDefault = {};
@@ -200,16 +168,15 @@
         document.querySelector("#device-type"), document.querySelector("#device"),
         document.querySelector("#language"), deviceDefault.device, deviceDefault.language,
       );
+      sendButton.disabled = false;
     }
 
     sendButton.addEventListener("click", async () => {
       sendButton.disabled = true;
       show("Запрашиваю код…");
       try {
-        const modules = [...document.querySelectorAll('input[name="module"]:checked')].map(item => item.value);
         const result = await request("/api/auth/start", {
           phone: document.querySelector("#phone").value,
-          modules,
           device: document.querySelector("#device").value,
           language: document.querySelector("#language").value,
         });
@@ -233,6 +200,7 @@
           return;
         }
         show(`${result.message}. Пользователь: ${result.telegram_user}`, "ok");
+        document.querySelector("#open-settings").hidden = false;
         document.querySelector("#status-card").hidden = false;
         await refreshStatus();
       } catch (error) {
@@ -248,6 +216,7 @@
       try {
         const result = await request("/api/auth/password", { password: document.querySelector("#password").value });
         show(`${result.message}. Пользователь: ${result.telegram_user}`, result.status === "error" ? "error" : "ok");
+        document.querySelector("#open-settings").hidden = false;
         document.querySelector("#status-card").hidden = false;
         await refreshStatus();
       } catch (error) {
@@ -319,12 +288,16 @@
       await loadCatalog();
       const result = await readResponse(await fetch("/api/settings", { headers: { "X-Telegram-Init-Data": initData } }));
       if (!result.registered) {
-        document.querySelector("#set-status").textContent = "Сначала нужно пройти регистрацию: отправьте боту /start и нажмите «Регистрация».";
+        document.querySelector("#set-status").textContent = "Сохранённой сессии нет. Откройте «Регистрация» для входа в Telegram.";
+        document.querySelector("#open-registration").hidden = false;
         for (const control of document.querySelectorAll("#settings button")) control.disabled = true;
         return;
       }
       document.querySelector("#set-status").textContent =
-        `Userbot: ${result.worker?.status || "unknown"}, health: ${result.worker?.health || "pending"}`;
+        result.needs_registration
+          ? "Сессия недействительна. Откройте «Регистрация», чтобы создать новую."
+          : `Сессия сохранена. Userbot: ${result.worker?.status || "unknown"}, health: ${result.worker?.health || "pending"}`;
+      document.querySelector("#open-registration").hidden = !result.needs_registration;
       bindDeviceSelects(
         document.querySelector("#set-device-type"), document.querySelector("#set-device"),
         document.querySelector("#set-language"), result.device.profile, result.device.language,
@@ -411,8 +384,8 @@
     if (new URLSearchParams(location.search).get("page") === "set") {
       loadSettings().catch(error => { document.querySelector("#set-status").textContent = error.message; });
     } else {
-      loadModules();
       if (initData) loadDevices().catch(error => show(error.message, "error"));
+      else show("Откройте эту страницу из Telegram через кнопку бота.", "error");
     }
   </script>
 </body>

@@ -18,6 +18,8 @@ from .device_profiles import DEFAULT_DEVICE, DEFAULT_LANGUAGE, device_config
 from .module_inventory import ModuleInventory
 from .module_notifications import send_update_notifications
 from .module_sources import module_revision, snapshot_module
+from .session_files import SessionRequiredError, replace_session, verify_session
+from .settings import load_settings
 from .user_modules import apply_modules, module_state
 
 logging.basicConfig(level=logging.INFO)
@@ -31,15 +33,16 @@ host_skeleton_dir = os.getenv("HOST_SKELETON_DIR", "").rstrip("/\\")
 image_name = os.getenv("WORKER_IMAGE", "ub-worker:local")
 api_token = os.getenv("ORCHESTRATOR_TOKEN", "")
 docker_client = docker.from_env()
-inventory = ModuleInventory(Path(os.getenv("STATE_DIR", "/srv/ub/state")))
+inventory = ModuleInventory(load_settings().control_db)
 
 _user_locks: dict[int, threading.Lock] = {}
 _locks_guard = threading.Lock()
 _notification_lock = threading.Lock()
 
 
-class StartRequest(BaseModel):
-  modules: list[str]
+class SessionRequest(BaseModel):
+  device: str = DEFAULT_DEVICE
+  language: str = DEFAULT_LANGUAGE
 
 
 class ModuleChoice(BaseModel):
@@ -79,12 +82,8 @@ def registered_user_path(telegram_id: int) -> Path:
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   if not is_registered(user_path):
-    raise HTTPException(status_code=404, detail="Пользователь ещё не зарегистрирован")
-  if str(telegram_id) not in inventory.users():
-    raise HTTPException(
-      status_code=409,
-      detail="Нет записи в инвентаризации модулей. Восстановите state/module-inventory.json или зарегистрируйте тестовый аккаунт заново.",
-    )
+    raise HTTPException(status_code=404, detail="Сохранённой сессии нет. Откройте «Регистрация».")
+  inventory.ensure_user(telegram_id)
   return user_path
 
 
@@ -119,18 +118,18 @@ def install_modules(telegram_id: int, selected: list[str], sources: dict, force:
   inventory.record(telegram_id, selected, {name: source.commit for name, source in sources.items()})
 
 
-def prepare_user(telegram_id: int, selected_modules: list[str]) -> None:
+def check_saved_session(telegram_id: int) -> None:
   user_path = user_path_for(telegram_id)
-  if not is_absolute_host_path(host_users_dir):
-    raise ValueError("HOST_USERS_DIR must be an absolute path on the Docker host")
-
-  validated = validate_selection(catalog_dir, selected_modules)
-  if not is_registered(user_path):
-    raise ValueError("Worker data is missing its configuration or Telegram session")
-  (user_path / "modules").mkdir(parents=True, exist_ok=True)
-
-  sources = prepare_module_sources(telegram_id, validated, force=True)
-  install_modules(telegram_id, validated, sources, force=True)
+  try:
+    asyncio.run(asyncio.wait_for(verify_session(user_path, telegram_id), timeout=45))
+  except SessionRequiredError as exc:
+    inventory.set_user(telegram_id, "session_invalid", str(exc))
+    raise HTTPException(status_code=409, detail=str(exc)) from exc
+  except Exception as exc:
+    inventory.set_user(telegram_id, "error", "Не удалось проверить соединение с Telegram")
+    raise HTTPException(status_code=503, detail="Не удалось подключиться к Telegram. Попробуйте позже.") from exc
+  finally:
+    fix_permissions(user_path)
 
 
 def find_worker(telegram_id: int):
@@ -178,10 +177,15 @@ def launch_worker(telegram_id: int, modules: list[str]):
       "UB_READY_FILE": "/tmp/ub-ready",
     },
     mounts=[
-      # Parent first, then the nested per-user mounts over skeleton/data and skeleton/modules.
+      # Hide all saved modules; expose only the selected ones as nested mounts.
       Mount(target="/app/skeleton", source=host_skeleton_dir, type="bind", read_only=True),
       Mount(target="/app/skeleton/data", source=str(host_user_dir / "data"), type="bind"),
-      Mount(target="/app/skeleton/modules", source=str(host_user_dir / "modules"), type="bind"),
+      Mount(target="/app/skeleton/modules", source="", type="tmpfs", tmpfs_size=1024 * 1024, tmpfs_mode=0o755),
+      *[
+        Mount(
+          target=f"/app/skeleton/modules/{name}", source=str(host_user_dir / "modules" / name), type="bind",
+        ) for name in modules
+      ],
     ],
     labels={"ub.managed": "true", "ub.telegram_id": str(telegram_id)},
     restart_policy={"Name": "unless-stopped"},
@@ -193,6 +197,7 @@ def launch_worker(telegram_id: int, modules: list[str]):
     cap_drop=["ALL"],
     security_opt=["no-new-privileges:true"],
   )
+  inventory.set_user(telegram_id, "starting")
   logger.info("Started worker %s for Telegram user %s", worker.name, telegram_id)
   return worker
 
@@ -284,28 +289,34 @@ def notify_modules(request: NotifyRequest, authorization: str | None = Header(de
     return {**result, "source_errors": errors}
 
 
-@app.post("/users/{telegram_id}/start")
-def start_user(telegram_id: int, request: StartRequest, authorization: str | None = Header(default=None)) -> dict:
+@app.post("/users/{telegram_id}/session")
+def save_session(telegram_id: int, request: SessionRequest, authorization: str | None = Header(default=None)) -> dict:
   require_token(authorization)
   try:
-    validated = validate_selection(catalog_dir, request.modules)
+    user_path = user_path_for(telegram_id)
+    device = device_config(request.device, request.language)
+    settings = load_settings()
+    if not settings.api_id or not settings.api_hash:
+      raise ValueError("Telegram API credentials are not configured")
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
-
   with user_lock(telegram_id):
-    worker = find_worker(telegram_id)
-    if worker is not None:
-      worker.reload()
-      if worker.status == "running":
-        return {"status": "running", "container": worker.name}
-
+    candidate = user_path / ".auth" / "login.session"
+    if not candidate.is_file():
+      raise HTTPException(status_code=400, detail="Новая сессия не найдена")
+    config_path = user_path / "data" / "config.json"
     try:
-      stop_worker(telegram_id)
-      prepare_user(telegram_id, validated)
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-    worker = launch_worker(telegram_id, validated)
-  return {"status": "starting", "container": worker.name}
+      config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+      config = {}
+    if not isinstance(config, dict):
+      config = {}
+    config.update(api_id=settings.api_id, api_hash=settings.api_hash, device=device)
+    stop_worker(telegram_id)
+    replace_session(user_path, candidate, config)
+    fix_permissions(user_path)
+    inventory.set_user(telegram_id, "stopped")
+    return {"status": "session_saved"}
 
 
 @app.get("/users/{telegram_id}/status")
@@ -322,10 +333,13 @@ def get_settings(telegram_id: int, authorization: str | None = Header(default=No
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   if not is_registered(user_path):
-    return {"registered": False}
+    return {"registered": False, "session_available": False}
   with user_lock(telegram_id):
+    account = inventory.get_user(telegram_id) or {}
     return {
       "registered": True,
+      "session_available": True,
+      "needs_registration": account.get("status") == "session_invalid",
       "device": current_device(user_path),
       "modules": settings_modules(telegram_id),
       "worker": worker_status(telegram_id),
@@ -366,6 +380,7 @@ def apply_settings(
         install_modules(telegram_id, selected, sources)
       else:
         fix_permissions(user_path)
+      check_saved_session(telegram_id)
       launch_worker(telegram_id, selected)
     return {"changed": changed, "modules": selected, "worker": worker_status(telegram_id)}
 
@@ -383,5 +398,6 @@ def restart_user(telegram_id: int, authorization: str | None = Header(default=No
       raise HTTPException(status_code=400, detail=str(exc)) from exc
     stop_worker(telegram_id)
     install_modules(telegram_id, selected, sources, force=True)
+    check_saved_session(telegram_id)
     launch_worker(telegram_id, selected)
     return worker_status(telegram_id)
