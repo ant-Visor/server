@@ -5,15 +5,18 @@ import logging
 import os
 import re
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 import docker
 from docker.errors import NotFound
 from docker.types import Mount
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
 from .catalog import list_modules, validate_selection
+from .delete_user import delete_user as remove_user
 from .device_profiles import DEFAULT_DEVICE, DEFAULT_LANGUAGE, device_config
 from .module_inventory import ModuleInventory
 from .module_notifications import send_update_notifications
@@ -38,6 +41,23 @@ inventory = ModuleInventory(load_settings().control_db)
 _user_locks: dict[int, threading.Lock] = {}
 _locks_guard = threading.Lock()
 _notification_lock = threading.Lock()
+_user_generations: dict[int, int] = {}
+_request_generation: ContextVar[tuple[int, int] | None] = ContextVar("user_request_generation", default=None)
+
+
+@app.middleware("http")
+async def capture_user_generation(request: Request, call_next):
+  """Stamp mutations before body parsing/thread-pool queues, not after a deletion."""
+  match = re.fullmatch(r"/users/([1-9][0-9]*)/(session|settings|restart)", request.url.path)
+  value = None
+  if request.method == "POST" and match:
+    user_id = int(match[1])
+    value = (user_id, _user_generations.get(user_id, 0))
+  token = _request_generation.set(value)
+  try:
+    return await call_next(request)
+  finally:
+    _request_generation.reset(token)
 
 
 class SessionRequest(BaseModel):
@@ -241,6 +261,15 @@ def user_lock(telegram_id: int) -> threading.Lock:
     return _user_locks.setdefault(telegram_id, threading.Lock())
 
 
+@contextmanager
+def user_operation(telegram_id: int):
+  with user_lock(telegram_id):
+    expected = _request_generation.get()
+    if expected is not None and expected != (telegram_id, _user_generations.get(telegram_id, 0)):
+      raise HTTPException(status_code=409, detail="Действие отменено удалением пользователя.")
+    yield
+
+
 def settings_modules(telegram_id: int) -> list[dict]:
   installed = inventory.installed(telegram_id)
   modules = module_state(catalog_dir, installed)
@@ -300,7 +329,7 @@ def save_session(telegram_id: int, request: SessionRequest, authorization: str |
       raise ValueError("Telegram API credentials are not configured")
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
-  with user_lock(telegram_id):
+  with user_operation(telegram_id):
     candidate = user_path / ".auth" / "login.session"
     if not candidate.is_file():
       raise HTTPException(status_code=400, detail="Новая сессия не найдена")
@@ -317,6 +346,17 @@ def save_session(telegram_id: int, request: SessionRequest, authorization: str |
     fix_permissions(user_path)
     inventory.set_user(telegram_id, "stopped")
     return {"status": "session_saved"}
+
+
+@app.delete("/users/{telegram_id}")
+def delete_user(telegram_id: int, authorization: str | None = Header(default=None)) -> dict:
+  require_token(authorization)
+  if telegram_id <= 0 or telegram_id > 2**63 - 1:
+    raise HTTPException(status_code=400, detail="Invalid Telegram user ID")
+  with user_lock(telegram_id):
+    _user_generations[telegram_id] = _user_generations.get(telegram_id, 0) + 1
+    remove_user(telegram_id, inventory, docker_client)
+    return {"status": "deleted", "telegram_id": telegram_id}
 
 
 @app.get("/users/{telegram_id}/status")
@@ -351,9 +391,9 @@ def apply_settings(
   telegram_id: int, request: SettingsRequest, authorization: str | None = Header(default=None)
 ) -> dict:
   require_token(authorization)
-  user_path = registered_user_path(telegram_id)
 
-  with user_lock(telegram_id):
+  with user_operation(telegram_id):
+    user_path = registered_user_path(telegram_id)
     try:
       enabled = list(inventory.installed(telegram_id))
       desired = [item.id for item in request.modules] if request.modules is not None else enabled
@@ -388,9 +428,9 @@ def apply_settings(
 @app.post("/users/{telegram_id}/restart")
 def restart_user(telegram_id: int, authorization: str | None = Header(default=None)) -> dict:
   require_token(authorization)
-  registered_user_path(telegram_id)
 
-  with user_lock(telegram_id):
+  with user_operation(telegram_id):
+    registered_user_path(telegram_id)
     try:
       selected = validate_selection(catalog_dir, list(inventory.installed(telegram_id)))
       sources = prepare_module_sources(telegram_id, selected, force=True)

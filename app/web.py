@@ -1,3 +1,4 @@
+import hmac
 import logging
 from pathlib import Path
 from typing import Annotated
@@ -13,12 +14,14 @@ from .orchestrator_client import OrchestratorClient
 from .security import InvalidWebAppData, verify_webapp_init_data
 from .settings import load_settings
 from .storage import UserStore
+from .user_operations import UserOperations
 
 logger = logging.getLogger(__name__)
 settings = load_settings()
 store = UserStore(settings.control_db)
 orchestrator = OrchestratorClient(settings.orchestrator_url, settings.orchestrator_token)
 auth_manager = AuthManager(settings, orchestrator)
+user_operations = UserOperations()
 app = FastAPI(title="UB registration", docs_url=None, redoc_url=None)
 web_root = Path(__file__).parent / "webapp"
 
@@ -96,7 +99,8 @@ async def devices(init_data: Annotated[str, Header(alias="X-Telegram-Init-Data")
 async def auth_start(request: AuthStart) -> dict:
   telegram_id = _telegram_user(request.init_data)
   try:
-    return await auth_manager.start(telegram_id, request.phone, request.device, request.language)
+    async with user_operations.operation(telegram_id):
+      return await auth_manager.start(telegram_id, request.phone, request.device, request.language)
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   except RuntimeError as exc:
@@ -107,7 +111,8 @@ async def auth_start(request: AuthStart) -> dict:
 async def auth_code(request: AuthCode) -> dict:
   telegram_id = _telegram_user(request.init_data)
   try:
-    return await auth_manager.submit_code(telegram_id, request.code)
+    async with user_operations.operation(telegram_id):
+      return await auth_manager.submit_code(telegram_id, request.code)
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   except RuntimeError as exc:
@@ -118,7 +123,8 @@ async def auth_code(request: AuthCode) -> dict:
 async def auth_password(request: AuthPassword) -> dict:
   telegram_id = _telegram_user(request.init_data)
   try:
-    return await auth_manager.submit_password(telegram_id, request.password)
+    async with user_operations.operation(telegram_id):
+      return await auth_manager.submit_password(telegram_id, request.password)
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   except RuntimeError as exc:
@@ -156,7 +162,8 @@ async def apply_settings(request: SettingsApply) -> dict:
   if request.modules is not None:
     payload["modules"] = [{"id": item.id} for item in request.modules]
   try:
-    result = await orchestrator.apply_settings(telegram_id, payload)
+    async with user_operations.operation(telegram_id):
+      result = await orchestrator.apply_settings(telegram_id, payload)
   except RuntimeError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   return result
@@ -166,6 +173,22 @@ async def apply_settings(request: SettingsApply) -> dict:
 async def restart(request: InitDataOnly) -> dict:
   telegram_id = _telegram_user(request.init_data)
   try:
-    return await orchestrator.restart(telegram_id)
+    async with user_operations.operation(telegram_id):
+      return await orchestrator.restart(telegram_id)
   except RuntimeError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/internal/users/{telegram_id}")
+async def delete_user(telegram_id: int, authorization: str | None = Header(default=None)) -> dict:
+  supplied = authorization.removeprefix("Bearer ") if authorization else ""
+  if not settings.orchestrator_token or not hmac.compare_digest(supplied, settings.orchestrator_token):
+    raise HTTPException(status_code=401, detail="Unauthorized")
+  if telegram_id <= 0 or telegram_id > 2**63 - 1:
+    raise HTTPException(status_code=400, detail="Invalid Telegram user ID")
+  async with user_operations.deletion(telegram_id):
+    await auth_manager.cancel(telegram_id)
+    try:
+      return await orchestrator.delete_user(telegram_id)
+    except RuntimeError as exc:
+      raise HTTPException(status_code=503, detail=str(exc)) from exc

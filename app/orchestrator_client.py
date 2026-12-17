@@ -36,3 +36,6 @@ class OrchestratorClient:
 
   async def restart(self, telegram_id: int) -> dict:
     return await self._call("POST", f"/users/{telegram_id}/restart", 90, "Restart failed")
+
+  async def delete_user(self, telegram_id: int) -> dict:
+    return await self._call("DELETE", f"/users/{telegram_id}", 120, "User deletion failed")

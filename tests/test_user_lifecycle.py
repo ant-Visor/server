@@ -323,7 +323,7 @@ class LifecycleTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("bash"), "Bash required")
 class DeletionScriptTests(unittest.TestCase):
-  def test_script_restores_running_services_even_if_deletion_fails(self):
+  def test_script_calls_live_web_without_stopping_any_service(self):
     with tempfile.TemporaryDirectory() as tmp:
       root = Path(tmp)
       shutil.copy2(Path(__file__).parents[1] / "del-user.sh", root / "del-user.sh")
@@ -332,8 +332,7 @@ class DeletionScriptTests(unittest.TestCase):
         '#!/bin/sh\n'
         'echo "$*" >> "$CALL_LOG"\n'
         'case "$*" in\n'
-        '  "compose ps --status running --services") printf "web\\norchestrator\\nbot\\n";;\n'
-        '  "compose run "*) exit 7;;\n'
+        '  "compose exec "*) exit 7;;\n'
         'esac\n',
       )
       docker.chmod(0o755)
@@ -342,10 +341,7 @@ class DeletionScriptTests(unittest.TestCase):
       result = subprocess.run(["bash", str(root / "del-user.sh"), "5"], env=env, capture_output=True)
       self.assertEqual(result.returncode, 7)
       self.assertEqual(log.read_text().splitlines(), [
-        "compose ps --status running --services",
-        "compose stop web orchestrator",
-        "compose run --rm --no-deps -T orchestrator python -m app.delete_user 5",
-        "compose up -d --no-deps web orchestrator",
+        "compose exec -T web python -m app.delete_user 5",
       ])
       log.unlink()
       result = subprocess.run(["bash", str(root / "del-user.sh"), "../5"], env=env, capture_output=True)

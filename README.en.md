@@ -145,9 +145,11 @@ From the server directory:
 bash del-user.sh 123456789
 ```
 
-The script pauses web/orchestrator, stops and removes `ub-user-123456789`, then deletes the user's `user_modules` and `users` rows in one transaction. It restarts only control services that were running before, including after an error. Other user workers keep running.
+The script calls the running web service's internal API with `ORCHESTRATOR_TOKEN`. Only the target user's mutations are blocked: any executing request finishes, their pending login is cancelled, then the orchestrator stops/removes `ub-user-123456789` and deletes their `user_modules` and `users` rows in one transaction. Target-user requests queued before deletion are rejected so they cannot recreate the deleted record.
 
-**The entire `users/123456789/` directory is preserved.** On return, the user opens Settings, selects modules and presses Apply. A valid saved session is reused without registration. Selected modules receive current code and their saved data. Unselected saved directories remain on disk but are not mounted. `base` is required. A revoked session can be replaced through Registration.
+Web, orchestrator, the bot and other users' workers remain running; other users' registrations continue. Web and orchestrator must be running for this command. Use the API rather than deleting SQLite rows directly.
+
+**The saved session, configuration and module data in `users/123456789/` are preserved.** Only the temporary unfinished login under `.auth/` is removed. On return, the user opens Settings, selects modules and presses Apply. A valid saved session is reused without registration. Selected modules receive current code and their saved data. Unselected saved directories remain on disk but are not mounted. `base` is required. A revoked session can be replaced through Registration.
 
 This does not revoke the session in Telegram or delete the auxiliary bot in BotFather. Unchecking a module in Settings still deletes that module and its data after confirmation.
 

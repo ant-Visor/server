@@ -35,7 +35,10 @@ class AuthManager:
     self.settings = settings
     self.orchestrator = orchestrator
     self.pending: dict[int, PendingLogin] = {}
-    self.lock = asyncio.Lock()
+    self._locks: dict[int, asyncio.Lock] = {}
+
+  def user_lock(self, telegram_id: int) -> asyncio.Lock:
+    return self._locks.setdefault(telegram_id, asyncio.Lock())
 
   async def start(
     self, telegram_id: int, phone: str,
@@ -48,8 +51,11 @@ class AuthManager:
       raise ValueError("Введите номер с кодом страны, например 380501234567 или +380501234567")
     device_options = device_client_options(device, language)
 
-    async with self.lock:
-      await self._expire_pending()
+    await self._expire_pending()
+    async with self.user_lock(telegram_id):
+      pending = self.pending.get(telegram_id)
+      if pending is not None and pending.expires_at <= time.monotonic():
+        await self._discard(telegram_id)
       if telegram_id in self.pending:
         remaining = int(self.pending[telegram_id].expires_at - time.monotonic()) + 1
         raise ValueError(f"Код уже запрошен. Введите его или повторите запрос через {remaining} сек.")
@@ -97,6 +103,10 @@ class AuthManager:
     }
 
   async def submit_code(self, telegram_id: int, code: str) -> dict:
+    async with self.user_lock(telegram_id):
+      return await self._submit_code(telegram_id, code)
+
+  async def _submit_code(self, telegram_id: int, code: str) -> dict:
     pending = self.pending.get(telegram_id)
     if pending is None or pending.expires_at <= time.monotonic():
       await self._discard(telegram_id)
@@ -121,6 +131,10 @@ class AuthManager:
     return await self._finish(telegram_id, pending)
 
   async def submit_password(self, telegram_id: int, password: str) -> dict:
+    async with self.user_lock(telegram_id):
+      return await self._submit_password(telegram_id, password)
+
+  async def _submit_password(self, telegram_id: int, password: str) -> dict:
     pending = self.pending.get(telegram_id)
     if pending is None or not pending.needs_password or pending.expires_at <= time.monotonic():
       await self._discard(telegram_id)
@@ -164,6 +178,10 @@ class AuthManager:
       "telegram_user": user.username or user.first_name,
     }
 
+  async def cancel(self, telegram_id: int) -> None:
+    async with self.user_lock(telegram_id):
+      await self._discard(telegram_id)
+
   async def _discard(self, telegram_id: int) -> None:
     pending = self.pending.pop(telegram_id, None)
     if pending:
@@ -171,11 +189,14 @@ class AuthManager:
         await pending.client.disconnect()
       except Exception:
         logger.exception("Failed to close pending Telegram auth client for %s", telegram_id)
-      auth_dir = self.settings.users_dir / str(telegram_id) / ".auth"
-      shutil.rmtree(auth_dir, ignore_errors=True)
+    auth_dir = self.settings.users_dir / str(telegram_id) / ".auth"
+    shutil.rmtree(auth_dir, ignore_errors=True)
 
   async def _expire_pending(self) -> None:
     now = time.monotonic()
     for telegram_id, pending in list(self.pending.items()):
-      if pending.expires_at <= now:
-        await self._discard(telegram_id)
+      lock = self.user_lock(telegram_id)
+      if pending.expires_at <= now and not lock.locked():
+        async with lock:
+          if self.pending.get(telegram_id) is pending:
+            await self._discard(telegram_id)
