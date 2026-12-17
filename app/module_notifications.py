@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 def notification_batches(updates: dict[str, dict[str, str]]):
   header = "Доступны обновления модулей:\n\n"
-  footer = '\nДля применения откройте настройки и нажмите «Перезапустить».'
+  footer = '\nДля применения откройте настройки и нажмите «Применить и перезапустить».'
   text = header
   revisions = {}
   for name, revision in updates.items():

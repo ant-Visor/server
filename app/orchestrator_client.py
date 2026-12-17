@@ -21,21 +21,24 @@ class OrchestratorClient:
 
   async def replace_session(self, telegram_id: int, device: str, language: str) -> dict:
     return await self._call(
-      "POST", f"/users/{telegram_id}/session", 60, "Session replacement failed",
+      "POST", f"/users/{telegram_id}/session", 120, "Session replacement failed",
       {"device": device, "language": language},
     )
 
   async def user_status(self, telegram_id: int) -> dict:
     return await self._call("GET", f"/users/{telegram_id}/status", 10, "Worker status failed")
 
+  async def start_user(self, telegram_id: int) -> dict:
+    return await self._call("POST", f"/users/{telegram_id}/start", 120, "Worker start failed")
+
   async def get_settings(self, telegram_id: int) -> dict:
     return await self._call("GET", f"/users/{telegram_id}/settings", 10, "Settings request failed")
 
   async def apply_settings(self, telegram_id: int, settings: dict) -> dict:
-    return await self._call("POST", f"/users/{telegram_id}/settings", 60, "Settings update failed", settings)
+    return await self._call("POST", f"/users/{telegram_id}/settings", 120, "Settings update failed", settings)
 
   async def restart(self, telegram_id: int) -> dict:
-    return await self._call("POST", f"/users/{telegram_id}/restart", 90, "Restart failed")
+    return await self._call("POST", f"/users/{telegram_id}/restart", 120, "Restart failed")
 
   async def delete_user(self, telegram_id: int) -> dict:
     return await self._call("DELETE", f"/users/{telegram_id}", 120, "User deletion failed")

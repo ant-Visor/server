@@ -163,18 +163,26 @@ class AuthManager:
       self.pending.pop(telegram_id, None)
       raise RuntimeError("Telegram authorization succeeded but the session file was not created")
     try:
-      await self.orchestrator.replace_session(
+      result = await self.orchestrator.replace_session(
         telegram_id, pending.device["profile"], pending.device["language"],
       )
     except Exception as exc:
       logger.exception("Could not save session for user %s", telegram_id)
-      raise RuntimeError("Вход выполнен, но сессию не удалось сохранить. Повторите регистрацию.") from exc
+      raise RuntimeError(
+        "Не удалось подтвердить сохранение сессии и запуск. Обновите состояние в «Мой userbot» "
+        "и попробуйте запуск с сохранённой сессией."
+      ) from exc
     finally:
       self.pending.pop(telegram_id, None)
     shutil.rmtree(user_dir / ".auth", ignore_errors=True)
     return {
       "status": "session_saved",
-      "message": "Сессия сохранена. Выберите модули и запустите userbot в настройках",
+      "startup_error": result.get("startup_error", False),
+      "message": (
+        "Сессия сохранена, но userbot не удалось запустить. Попробуйте запуск с сохранённой сессией"
+        if result.get("startup_error")
+        else "Сессия сохранена, userbot запускается. Модули можно выбрать в настройках"
+      ),
       "telegram_user": user.username or user.first_name,
     }
 

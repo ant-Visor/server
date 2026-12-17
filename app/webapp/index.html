@@ -38,11 +38,22 @@
 <body>
   <main>
     <div class="eyebrow">UB · Server userbot</div>
-    <h1>Подключить аккаунт</h1>
-    <p class="intro">Регистрация создаёт новую сессию Telegram или заменяет сохранённую. Выбор модулей и запуск userbot — в настройках.</p>
+    <h1>Мой userbot</h1>
+    <p class="intro">Запустите userbot с сохранённой сессией или создайте новую. Модули можно выбрать в настройках.</p>
 
-    <section class="card" id="registration">
-      <h2>Вход в Telegram</h2>
+    <section class="card" id="status-card">
+      <h2>Состояние userbot</h2>
+      <div id="status-text" class="notice" role="status">Получаю состояние…</div>
+      <button id="refresh-status">Обновить состояние</button>
+      <button id="start-saved" hidden>Запустить с сохранённой сессией</button>
+      <div id="start-notice" class="notice" role="status"></div>
+      <button id="new-session">Создать новую сессию</button>
+      <p><a href="?page=set">Настройки модулей и устройства</a></p>
+    </section>
+
+    <section class="card" id="registration" hidden>
+      <h2>Новая сессия Telegram</h2>
+      <p class="hint">После успешного входа новая сессия заменит прежнюю, userbot будет запущен. Модуль base устанавливается автоматически.</p>
       <label for="phone">Телефон Telegram с кодом страны (с + или без)</label>
       <input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="380501234567">
       <label for="device-type">Устройство для входа</label>
@@ -70,9 +81,9 @@
     <section class="card" id="settings" hidden>
       <h2>Настройки userbot</h2>
       <div class="notice" id="set-status"></div>
-      <p id="open-registration" hidden><a href="./">Регистрация — создать новую сессию</a></p>
-      <button id="set-restart">Перезапустить</button>
-      <p class="hint">Обновление модулей из источника. Код всех подключённых модулей будет скопирован заново из папки сервера; данные и сессия сохраняются. Используется сохранённый выбор модулей.</p>
+      <p><a href="./">Мой userbot — состояние, запуск и новая сессия</a></p>
+      <h2 class="spaced">Модули</h2>
+      <div id="set-modules"></div>
       <h2 class="spaced">Устройство</h2>
       <label for="set-device-type">Тип</label>
       <select id="set-device-type"></select>
@@ -80,17 +91,9 @@
       <select id="set-device"></select>
       <label for="set-language">Язык</label>
       <select id="set-language"></select>
-      <h2 class="spaced">Модули</h2>
-      <div id="set-modules"></div>
-      <button id="set-apply">Применить</button>
-      <p class="hint">Изменения устройства и модулей перезапускают контейнер userbot, сессия сохраняется. Снятый модуль удаляется из вашей папки вместе с его данными. Чтобы только выключить или перезагрузить модуль, используйте команды <code>.unload имя</code> и <code>.load имя</code> в Telegram.</p>
+      <button id="set-apply" disabled>Применить и перезапустить</button>
+      <p class="hint">Обновление модулей из источника. Код выбранных модулей копируется заново, их данные и сессия сохраняются. Контейнер перезапускается при каждом нажатии. Снятый модуль удаляется вместе с его данными. Чтобы временно выключить модуль, используйте <code>.unload имя</code>, включить — <code>.load имя</code>.</p>
       <div class="notice" id="set-notice" role="status"></div>
-    </section>
-
-    <section class="card" id="status-card" hidden>
-      <h2>Состояние userbot</h2>
-      <div id="status-text" class="notice"></div>
-      <button id="refresh-status">Обновить состояние</button>
     </section>
   </main>
   <script>
@@ -98,6 +101,8 @@
     const initData = tg?.initData || "";
     const notice = document.querySelector("#notice");
     const sendButton = document.querySelector("#send-code");
+    const savedButton = document.querySelector("#start-saved");
+    let starting = false;
     tg?.ready();
     tg?.expand();
 
@@ -171,6 +176,25 @@
       sendButton.disabled = false;
     }
 
+    document.querySelector("#new-session").addEventListener("click", () => {
+      document.querySelector("#registration").hidden = false;
+      document.querySelector("#registration").scrollIntoView({ behavior: "smooth" });
+    });
+
+    async function authorizationFinished(result) {
+      show(`${result.message}. Пользователь: ${result.telegram_user}`, result.startup_error ? "error" : "ok");
+      document.querySelector("#code-step").hidden = true;
+      document.querySelector("#password-step").hidden = true;
+      document.querySelector("#code").value = "";
+      document.querySelector("#password").value = "";
+      document.querySelector("#submit-code").disabled = false;
+      document.querySelector("#submit-password").disabled = false;
+      sendButton.disabled = false;
+      document.querySelector("#open-settings").hidden = false;
+      if (result.startup_error) await refreshStatus();
+      else await waitForWorker();
+    }
+
     sendButton.addEventListener("click", async () => {
       sendButton.disabled = true;
       show("Запрашиваю код…");
@@ -199,10 +223,7 @@
           show(result.message);
           return;
         }
-        show(`${result.message}. Пользователь: ${result.telegram_user}`, "ok");
-        document.querySelector("#open-settings").hidden = false;
-        document.querySelector("#status-card").hidden = false;
-        await refreshStatus();
+        await authorizationFinished(result);
       } catch (error) {
         show(error.message, "error");
         button.disabled = false;
@@ -215,25 +236,77 @@
       show("Проверяю пароль…");
       try {
         const result = await request("/api/auth/password", { password: document.querySelector("#password").value });
-        show(`${result.message}. Пользователь: ${result.telegram_user}`, result.status === "error" ? "error" : "ok");
-        document.querySelector("#open-settings").hidden = false;
-        document.querySelector("#status-card").hidden = false;
-        await refreshStatus();
+        await authorizationFinished(result);
       } catch (error) {
         show(error.message, "error");
         button.disabled = false;
       }
     });
 
+    function workerText(worker) {
+      if (worker?.status === "running" && worker.health === "healthy") {
+        return "Userbot работает. Повторная регистрация не требуется.";
+      }
+      if (worker?.status === "running") {
+        return worker.health === "unhealthy"
+          ? "Контейнер работает, но userbot не готов. Проверьте логи контейнера."
+          : "Контейнер запущен. Ожидается готовность userbot…";
+      }
+      const labels = {
+        not_started: "Контейнера нет.", exited: "Контейнер остановлен.",
+        created: "Контейнер создан, но не запущен.", dead: "Ошибка контейнера.",
+        restarting: "Контейнер перезапускается.", paused: "Контейнер приостановлен.",
+      };
+      return labels[worker?.status] || "Состояние контейнера неизвестно.";
+    }
+
     async function refreshStatus() {
       const response = await fetch("/api/status", { headers: { "X-Telegram-Init-Data": initData } });
       const result = await readResponse(response);
+      const stopped = ["not_started", "exited", "created", "dead"].includes(result.worker?.status);
+      const session = result.needs_registration
+        ? "Последняя проверка сессии не пройдена. Создайте новую сессию."
+        : result.session_available ? "Сохранённая сессия найдена." : "Сохранённой сессии нет. Создайте новую сессию.";
       document.querySelector("#status-text").textContent =
-        `Control: ${result.status || "unknown"}\nWorker: ${result.worker?.status || "unknown"}\nHealth: ${result.worker?.health || "pending"}\nМодули: ${(result.modules || []).join(", ")}`;
+        `${workerText(result.worker)}\n${session}\nМодули: ${(result.modules || []).join(", ") || "нет"}`;
+      savedButton.hidden = !stopped || !result.session_available;
+      savedButton.disabled = starting;
+      return result;
+    }
+
+    async function waitForWorker() {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const result = await refreshStatus();
+        const worker = result.worker;
+        if (worker?.status === "running" && worker.health === "healthy") return true;
+        if (["not_started", "exited", "dead"].includes(worker?.status) || worker?.health === "unhealthy") {
+          throw new Error("Userbot не готов к работе. Проверьте состояние и логи контейнера.");
+        }
+        await new Promise(resolve => setTimeout(resolve, 2000));
+      }
+      return false;
     }
 
     document.querySelector("#refresh-status").addEventListener("click", () => {
       refreshStatus().catch(error => { document.querySelector("#status-text").textContent = error.message; });
+    });
+
+    savedButton.addEventListener("click", async () => {
+      starting = true;
+      savedButton.disabled = true;
+      const message = document.querySelector("#start-notice");
+      message.textContent = "Проверяю сессию и запускаю сохранённое окружение…";
+      try {
+        await request("/api/start", {});
+        const ready = await waitForWorker();
+        message.textContent = ready ? "Userbot запущен." : "Запуск ещё не подтверждён. Обновите состояние позже.";
+      } catch (error) {
+        message.textContent = error.message;
+        await refreshStatus().catch(() => {});
+      } finally {
+        starting = false;
+        savedButton.disabled = false;
+      }
     });
 
     const setNotice = document.querySelector("#set-notice");
@@ -261,6 +334,8 @@
           info.textContent += " · источник недоступен";
         } else if (module.update_available) {
           info.textContent += ` · доступно обновление ${module.available.slice(0, 7)}`;
+        } else if (module.installed === "restored") {
+          info.textContent += " · восстановлен из папки";
         } else if (module.enabled && module.installed) {
           info.textContent += ` · ${module.installed.slice(0, 7)}`;
         }
@@ -278,6 +353,7 @@
 
     async function loadSettings() {
       document.querySelector("#registration").hidden = true;
+      document.querySelector("#status-card").hidden = true;
       document.querySelector("#settings").hidden = false;
       document.querySelector("h1").textContent = "Настройки";
       document.querySelector(".intro").hidden = true;
@@ -287,17 +363,16 @@
       }
       await loadCatalog();
       const result = await readResponse(await fetch("/api/settings", { headers: { "X-Telegram-Init-Data": initData } }));
-      if (!result.registered) {
-        document.querySelector("#set-status").textContent = "Сохранённой сессии нет. Откройте «Регистрация» для входа в Telegram.";
-        document.querySelector("#open-registration").hidden = false;
+      if (!result.registered || result.worker?.status === "not_started") {
+        document.querySelector("#set-status").textContent = "Откройте «Мой userbot» и запустите окружение с сохранённой или новой сессией.";
         for (const control of document.querySelectorAll("#settings button")) control.disabled = true;
         return;
       }
       document.querySelector("#set-status").textContent =
         result.needs_registration
-          ? "Сессия недействительна. Откройте «Регистрация», чтобы создать новую."
-          : `Сессия сохранена. Userbot: ${result.worker?.status || "unknown"}, health: ${result.worker?.health || "pending"}`;
-      document.querySelector("#open-registration").hidden = !result.needs_registration;
+          ? "Сессия недействительна. Откройте «Мой userbot», чтобы создать новую."
+          : workerText(result.worker);
+      document.querySelector("#set-apply").disabled = false;
       bindDeviceSelects(
         document.querySelector("#set-device-type"), document.querySelector("#set-device"),
         document.querySelector("#set-language"), result.device.profile, result.device.language,
@@ -333,59 +408,34 @@
             return;
           }
         }
-        showSet("Применяю настройки…");
+        showSet("Обновляю выбранные модули и перезапускаю контейнер…");
         const modules = rows
           .filter(row => row.querySelector('input[type="checkbox"]').checked)
           .map(row => ({ id: row.dataset.id }));
-        const result = await request("/api/settings", {
+        await request("/api/settings", {
           device: document.querySelector("#set-device").value,
           language: document.querySelector("#set-language").value,
           modules,
         });
-        showSet(result.changed ? "Настройки применены, userbot перезапускается." : "Изменений нет.", "ok");
+        showSet("Настройки применены, userbot запускается…");
+        const ready = await waitForWorker();
         await loadSettings();
+        showSet(ready ? "Настройки применены, userbot запущен." : "Настройки применены. Запуск пока не подтверждён.", ready ? "ok" : "");
       } catch (error) {
         showSet(error.message, "error");
       }
       button.disabled = false;
     });
 
-    document.querySelector("#set-restart").addEventListener("click", async () => {
-      const button = document.querySelector("#set-restart");
-      const applyButton = document.querySelector("#set-apply");
-      button.disabled = true;
-      applyButton.disabled = true;
-      showSet("Обновляю модули из источника и перезапускаю…");
-      try {
-        await request("/api/restart", {});
-        showSet("Файлы обновлены. Ожидаю запуска userbot…");
-        let ready = false;
-        for (let attempt = 0; attempt < 30; attempt++) {
-          const result = await loadSettings();
-          const worker = result?.worker;
-          if (worker?.status === "running" && worker.health === "healthy") {
-            ready = true;
-            break;
-          }
-          if (["exited", "dead", "not_started"].includes(worker?.status) || worker?.health === "unhealthy") {
-            throw new Error("Файлы обновлены, но userbot не запустился. Обратитесь к администратору.");
-          }
-          await new Promise(resolve => setTimeout(resolve, 2000));
-        }
-        showSet(ready ? "Модули обновлены, userbot запущен." : "Файлы обновлены, запуск пока не подтверждён. Откройте настройки позже.", ready ? "ok" : "");
-      } catch (error) {
-        showSet(error.message, "error");
-      } finally {
-        button.disabled = false;
-        applyButton.disabled = false;
-      }
-    });
-
     if (new URLSearchParams(location.search).get("page") === "set") {
       loadSettings().catch(error => { document.querySelector("#set-status").textContent = error.message; });
     } else {
-      if (initData) loadDevices().catch(error => show(error.message, "error"));
-      else show("Откройте эту страницу из Telegram через кнопку бота.", "error");
+      if (initData) {
+        loadDevices().catch(error => show(error.message, "error"));
+        refreshStatus().catch(error => { document.querySelector("#status-text").textContent = error.message; });
+      } else {
+        document.querySelector("#status-text").textContent = "Откройте эту страницу из Telegram через кнопку «Мой userbot».";
+      }
     }
   </script>
 </body>

@@ -20,16 +20,17 @@ router = Router(name="control-bot")
 async def start(message: Message) -> None:
   if not settings.webapp_url.startswith("https://"):
     await message.answer(
-      "Панель регистрации ещё не настроена. Администратору нужно указать публичный HTTPS WEBAPP_URL."
+      "Панель userbot ещё не настроена. Администратору нужно указать публичный HTTPS WEBAPP_URL."
     )
     return
 
   keyboard = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="Регистрация", web_app=WebAppInfo(url=settings.webapp_url))],
+    [InlineKeyboardButton(text="Мой userbot", web_app=WebAppInfo(url=settings.webapp_url))],
     [InlineKeyboardButton(text="Настройки", web_app=WebAppInfo(url=f"{settings.webapp_url}/?page=set"))],
   ])
   await message.answer(
-    "Регистрация: создать новую сессию Telegram с выбором устройства и языка.\nНастройки: выбрать модули, изменить устройство и запустить userbot с сохранённой сессией.",
+    "Мой userbot: состояние, запуск с сохранённой сессией или создание новой.\n"
+    "Настройки: выбрать модули, изменить устройство и применить изменения с перезапуском.",
     reply_markup=keyboard,
   )
 
@@ -40,7 +41,7 @@ async def main() -> None:
   bot = Bot(token=settings.bot_token)
   dispatcher = Dispatcher()
   dispatcher.include_router(router)
-  await bot.set_my_commands([BotCommand(command="start", description="Регистрация и настройки")])
+  await bot.set_my_commands([BotCommand(command="start", description="Мой userbot и настройки")])
   try:
     await dispatcher.start_polling(bot)
   finally:

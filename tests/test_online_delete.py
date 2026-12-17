@@ -95,6 +95,7 @@ class OnlineDeletionTests(unittest.IsolatedAsyncioTestCase):
     async def promote(user_id, device, language):
       self.events.append(("session", user_id))
       self.inventory.set_user(user_id, "stopped")
+      return {"status": "session_saved"}
 
     async def remove(user_id):
       self.assertNotIn(user_id, self.manager.pending)
@@ -275,6 +276,7 @@ class OrchestratorDeletionTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_queued_backend_mutations_cannot_recreate_deleted_user(self):
     actions = {
+      "start": lambda: orchestrator.start_user(5, "Bearer secret"),
       "session": lambda: orchestrator.save_session(5, orchestrator.SessionRequest(), "Bearer secret"),
       "settings": lambda: orchestrator.apply_settings(5, orchestrator.SettingsRequest(), "Bearer secret"),
       "restart": lambda: orchestrator.restart_user(5, "Bearer secret"),

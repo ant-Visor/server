@@ -185,9 +185,13 @@ class RestartTests(unittest.TestCase):
     self.session_check = patch.object(orchestrator, "check_saved_session")
     self.session_check.start()
     self.addCleanup(self.session_check.stop)
-    self.worker = Mock(status="running", attrs={"State": {"Health": {"Status": "starting"}}})
+    self.worker = Mock(status="running", attrs={
+      "State": {"Health": {"Status": "starting"}},
+      "Mounts": [{"Destination": "/app/skeleton/modules", "Type": "bind"}],
+    })
     self.worker.name = "ub-user-5"
     self.worker.stop.side_effect = lambda **kwargs: setattr(self.worker, "status", "exited")
+    self.worker.start.side_effect = lambda: self.started(5, [])
     self.find = patch.object(orchestrator, "find_worker", return_value=self.worker)
     self.find.start()
     self.addCleanup(self.find.stop)
@@ -220,18 +224,21 @@ class RestartTests(unittest.TestCase):
     self.assertFalse(modules["extra"]["enabled"])
     self.assertEqual(orchestrator.user_status(5, "Bearer test")["modules"], ["base", "spaceTW"])
     orchestrator.restart_user(5, "Bearer test")
-    self.launch_mock.assert_called_once_with(5, ["base", "spaceTW"])
+    self.worker.start.assert_called_once()
+    self.launch_mock.assert_not_called()
     self.assertFalse((self.user / "modules/extra").exists())
     self.assertEqual(legacy.read_text(), '["base", "extra"]')
 
-  def test_returning_user_selects_modules_again_despite_old_files(self):
+  def test_returning_user_recovers_selection_from_saved_folders(self):
     self.inventory.delete_user(5)
     (self.user / "data/enabled-modules.json").write_text('["base", "spaceTW"]', encoding="utf-8")
     modules = orchestrator.get_settings(5, "Bearer test")["modules"]
     self.assertFalse(any(item["enabled"] for item in modules))
     self.assertEqual(self.inventory.installed(5), {})
-    orchestrator.restart_user(5, "Bearer test")
-    self.launch_mock.assert_called_once_with(5, ["base"])
+    self.worker.status = "exited"
+    orchestrator.start_user(5, "Bearer test")
+    self.worker.start.assert_called_once()
+    self.assertEqual(self.inventory.installed(5), {"base": "restored", "spaceTW": "restored"})
     self.assertTrue((self.user / "modules/spaceTW/__init__.py").is_file())
 
   def test_restart_always_repairs_code_and_preserves_all_data(self):
@@ -263,11 +270,11 @@ class RestartTests(unittest.TestCase):
       self.assertEqual(self.worker.status, "exited")
       self.assertEqual(self.inventory.installed(5)["spaceTW"], self.commits["spaceTW"])
       return original(*args, **kwargs)
-    def launch(user, selected):
+    def launch():
       self.assertEqual(self.inventory.installed(5)["spaceTW"], latest)
       self.assertFalse((self.user / "modules/spaceTW/old_helper.py").exists())
-      return self.started(user, selected)
-    self.launch_mock.side_effect = launch
+      return self.started(5, [])
+    self.worker.start.side_effect = launch
     with patch.object(orchestrator, "apply_modules", side_effect=copy):
       orchestrator.restart_user(5, "Bearer test")
 
@@ -306,16 +313,35 @@ class RestartTests(unittest.TestCase):
     self.assertEqual(self.inventory.users(), before)
     self.launch_mock.assert_not_called()
 
-  def test_selection_adds_only_new_module_and_prunes_removed_inventory(self):
-    self.change_source("spaceTW")
+  def test_settings_refresh_all_selected_modules_and_delete_deselected_data(self):
+    latest = self.change_source("spaceTW")
+    (self.user / "modules/spaceTW/state.json").write_text("keep until removed")
     request = orchestrator.SettingsRequest(modules=[{"id": "spaceTW"}, {"id": "extra"}])
     orchestrator.apply_settings(5, request, "Bearer test")
-    self.assertEqual(self.inventory.installed(5)["spaceTW"], self.commits["spaceTW"])
+    self.assertEqual(self.inventory.installed(5)["spaceTW"], latest)
     self.assertEqual(self.inventory.installed(5)["extra"], self.commits["extra"])
     request = orchestrator.SettingsRequest(modules=[{"id": "base"}])
     orchestrator.apply_settings(5, request, "Bearer test")
     self.assertEqual(self.inventory.installed(5), {"base": self.commits["base"]})
     self.assertFalse((self.user / "modules/spaceTW").exists())
+    self.assertEqual(self.worker.start.call_count, 2)
+    self.launch_mock.assert_not_called()
+
+  def test_unchanged_settings_restart_existing_container_every_time(self):
+    for _ in range(2):
+      result = orchestrator.apply_settings(5, orchestrator.SettingsRequest(), "Bearer test")
+      self.assertTrue(result["changed"])
+    self.assertEqual(self.worker.start.call_count, 2)
+    self.launch_mock.assert_not_called()
+
+  def test_legacy_container_migrates_to_whole_folder_mount_once(self):
+    self.worker.attrs["Mounts"] = [
+      {"Destination": "/app/skeleton/modules", "Type": "tmpfs"},
+      {"Destination": "/app/skeleton/modules/base", "Type": "bind"},
+    ]
+    orchestrator.restart_user(5, "Bearer test")
+    self.launch_mock.assert_called_once_with(5, ["base", "spaceTW"])
+    self.worker.start.assert_not_called()
 
   def test_settings_expose_commit_message_and_update_flag(self):
     latest = self.change_source("spaceTW")
@@ -328,6 +354,8 @@ class RestartTests(unittest.TestCase):
   def test_unauthorized_calls_have_no_effect(self):
     with self.assertRaises(HTTPException):
       orchestrator.restart_user(5, "Bearer wrong")
+    with self.assertRaises(HTTPException):
+      orchestrator.start_user(5, "Bearer wrong")
     with self.assertRaises(HTTPException):
       orchestrator.notify_modules(orchestrator.NotifyRequest(), "Bearer wrong")
     self.worker.stop.assert_not_called()
@@ -355,6 +383,19 @@ class RestartTests(unittest.TestCase):
 
 
 class StatusTests(unittest.IsolatedAsyncioTestCase):
+  async def test_deleted_user_status_still_reports_saved_session_and_missing_container(self):
+    from app import web
+    with patch.object(web, "_telegram_user", return_value=5), patch.object(
+      web.store, "get", new_callable=AsyncMock, return_value=None,
+    ), patch.object(
+      web.orchestrator, "user_status", new_callable=AsyncMock,
+      return_value={"status": "not_started", "session_available": True, "modules": ["base", "spaceTW"]},
+    ):
+      result = await web.status("test")
+    self.assertTrue(result["session_available"])
+    self.assertEqual(result["worker"]["status"], "not_started")
+    self.assertEqual(result["modules"], ["base", "spaceTW"])
+
   async def test_web_status_uses_inventory_selection_instead_of_control_db_cache(self):
     from app import web
     with patch.object(web, "_telegram_user", return_value=5), patch.object(

@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from pathlib import Path
 
 REQUIRED_MODULE = "base"
@@ -23,8 +24,8 @@ def list_modules(catalog_dir: Path) -> list[dict]:
   return modules
 
 
-def validate_selection(catalog_dir: Path, selected: list[str]) -> list[str]:
-  available = {module["id"] for module in list_modules(catalog_dir)}
+def validate_selection(catalog_dir: Path, selected: list[str], saved: Collection[str] = ()) -> list[str]:
+  available = {module["id"] for module in list_modules(catalog_dir)} | set(saved)
   selection = list(dict.fromkeys(selected))
   if REQUIRED_MODULE not in selection:
     selection.insert(0, REQUIRED_MODULE)

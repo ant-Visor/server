@@ -22,7 +22,7 @@ store = UserStore(settings.control_db)
 orchestrator = OrchestratorClient(settings.orchestrator_url, settings.orchestrator_token)
 auth_manager = AuthManager(settings, orchestrator)
 user_operations = UserOperations()
-app = FastAPI(title="UB registration", docs_url=None, redoc_url=None)
+app = FastAPI(title="UB userbot", docs_url=None, redoc_url=None)
 web_root = Path(__file__).parent / "webapp"
 
 
@@ -135,14 +135,27 @@ async def auth_password(request: AuthPassword) -> dict:
 async def status(init_data: Annotated[str, Header(alias="X-Telegram-Init-Data")]) -> dict:
   telegram_id = _telegram_user(init_data)
   record = await store.get(telegram_id)
-  if record is None:
-    return {"status": "not_registered", "modules": []}
   try:
     worker = await orchestrator.user_status(telegram_id)
   except Exception:
     logger.exception("Could not fetch worker status for %s", telegram_id)
-    worker = {"status": record["status"]}
-  return {**record, "modules": worker.get("modules", []), "worker": worker}
+    raise HTTPException(status_code=503, detail="Не удалось получить состояние контейнера")
+  return {
+    **(record or {"status": "not_registered"}),
+    "modules": worker.get("modules", []), "worker": worker,
+    "session_available": worker.get("session_available", False),
+    "needs_registration": worker.get("needs_registration", False),
+  }
+
+
+@app.post("/api/start")
+async def start_user(request: InitDataOnly) -> dict:
+  telegram_id = _telegram_user(request.init_data)
+  try:
+    async with user_operations.operation(telegram_id):
+      return await orchestrator.start_user(telegram_id)
+  except RuntimeError as exc:
+    raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/settings")

@@ -27,6 +27,7 @@ def saved_user(root):
   (user / "data/config.json").write_text('{"api_id":1,"api_hash":"old","custom":"keep"}')
   module = user / "modules/spaceTW"
   module.mkdir(parents=True)
+  (module / "__init__.py").write_text("# saved module code\n")
   (module / "spaceTW.db").write_bytes(b"KEEP DATABASE")
   (module / "state.json").write_text('{"enabled":true}')
   return user
@@ -192,7 +193,7 @@ class AuthorizationTests(unittest.IsolatedAsyncioTestCase):
     self.root = Path(self.tmp.name)
     self.user = saved_user(self.root)
     self.settings = SimpleNamespace(api_id=1, api_hash="hash", users_dir=self.root / "users")
-    self.control = Mock(replace_session=AsyncMock())
+    self.control = Mock(replace_session=AsyncMock(return_value={"status": "session_saved"}))
     self.manager = AuthManager(self.settings, self.control)
     self.client = Mock(connect=AsyncMock(), disconnect=AsyncMock(),
                        send_code_request=AsyncMock(), sign_in=AsyncMock(),
@@ -204,7 +205,7 @@ class AuthorizationTests(unittest.IsolatedAsyncioTestCase):
     patcher.start()
     self.addCleanup(patcher.stop)
 
-  async def test_explicit_registration_always_creates_new_session_without_modules(self):
+  async def test_explicit_registration_always_creates_new_session_and_reports_start(self):
     old = (self.user / "data/session.session").read_bytes()
     await self.manager.start(5, "+12345678901", "userbot", "en")
     self.assertEqual((self.user / "data/session.session").read_bytes(), old)
@@ -212,6 +213,7 @@ class AuthorizationTests(unittest.IsolatedAsyncioTestCase):
     self.control.replace_session.assert_awaited_once_with(5, "userbot", "en")
     self.assertEqual(result["status"], "session_saved")
     self.assertNotIn("modules", result)
+    self.assertIn("запускается", result["message"])
     self.control.start_user.assert_not_called()
 
   async def test_failed_authorization_preserves_old_session_and_data(self):
@@ -260,25 +262,28 @@ class LifecycleTests(unittest.TestCase):
     finder.start()
     self.addCleanup(finder.stop)
 
-  def test_session_replacement_stops_worker_preserves_modules_and_does_not_launch(self):
+  def test_session_replacement_stops_worker_preserves_modules_and_launches(self):
     self.inventory.record(5, ["base", "spaceTW"], {"base": "a", "spaceTW": "b"})
     candidate = self.user / ".auth/login.session"
     candidate.parent.mkdir()
     candidate.write_bytes(b"NEW")
+    modules_before = files_in(self.user / "modules/spaceTW")
     with patch.object(orchestrator, "load_settings", return_value=SimpleNamespace(api_id=2, api_hash="new")), patch.object(
-      orchestrator, "launch_worker",
+      orchestrator, "start_prepared_worker",
     ) as launch:
       result = orchestrator.save_session(5, orchestrator.SessionRequest(language="en"), "Bearer test")
     self.worker.stop.assert_called_once_with(timeout=15)
-    launch.assert_not_called()
+    launch.assert_called_once_with(5, ["base", "spaceTW"])
     self.assertEqual(result["status"], "session_saved")
     self.assertEqual((self.user / "data/session.session").read_bytes(), b"NEW")
     config = json.loads((self.user / "data/config.json").read_text())
     self.assertEqual(config["device"]["language"], "en")
     self.assertEqual(config["custom"], "keep")
-    self.assertEqual(self.inventory.installed(5), {"base": "a", "spaceTW": "b"})
+    self.assertEqual(self.inventory.installed(5)["spaceTW"], "b")
+    self.assertEqual(files_in(self.user / "modules/spaceTW"), modules_before)
+    self.assertTrue((self.user / "modules/base/__init__.py").is_file())
 
-  def test_delete_restore_reselect_reuses_module_data(self):
+  def test_delete_restore_recovers_all_module_code_data_and_selection(self):
     self.inventory.record(5, ["base", "spaceTW"], {"base": "a", "spaceTW": "b"})
     before = files_in(self.user)
     client = Mock()
@@ -289,24 +294,31 @@ class LifecycleTests(unittest.TestCase):
     self.assertTrue(settings["session_available"])
     self.assertFalse(any(module["enabled"] for module in settings["modules"]))
     self.assertIsNone(self.inventory.get_user(5))
-    with patch.object(orchestrator, "check_saved_session") as verify, patch.object(orchestrator, "launch_worker") as launch:
-      orchestrator.apply_settings(
-        5, orchestrator.SettingsRequest(modules=[{"id": "spaceTW"}]), "Bearer test",
-      )
+    with patch.object(orchestrator, "find_worker", return_value=None), patch.object(
+      orchestrator, "check_saved_session",
+    ) as verify, patch.object(orchestrator, "start_prepared_worker") as launch:
+      orchestrator.start_user(5, "Bearer test")
     verify.assert_called_once_with(5)
     launch.assert_called_once_with(5, ["base", "spaceTW"])
     self.assertEqual((self.user / "modules/spaceTW/spaceTW.db").read_bytes(), b"KEEP DATABASE")
     self.assertEqual((self.user / "data/session.session").read_bytes(), b"OLD SESSION")
+    self.assertEqual((self.user / "modules/spaceTW/__init__.py").read_bytes(),
+                     before[Path("modules/spaceTW/__init__.py")])
+    self.assertEqual(self.inventory.installed(5)["spaceTW"], "restored")
+    self.assertTrue(all(module["enabled"] for module in orchestrator.get_settings(5, "Bearer test")["modules"]))
 
-  def test_worker_mounts_only_selected_modules(self):
+  def test_worker_mounts_whole_modules_folder_and_only_requires_base(self):
     self.inventory.ensure_user(5)
     client = Mock()
     with patch.object(orchestrator, "docker_client", client):
       orchestrator.launch_worker(5, ["base"])
     mounts = client.containers.run.call_args.kwargs["mounts"]
-    self.assertTrue(any(m["Target"] == "/app/skeleton/modules" and m["Type"] == "tmpfs" for m in mounts))
-    self.assertTrue(any(m["Target"] == "/app/skeleton/modules/base" for m in mounts))
-    self.assertFalse(any(m["Target"] == "/app/skeleton/modules/spaceTW" for m in mounts))
+    self.assertTrue(any(
+      m["Target"] == "/app/skeleton/modules" and m["Type"] == "bind"
+      and m["Source"] == str(self.user / "modules") for m in mounts
+    ))
+    self.assertFalse(any(m["Target"].startswith("/app/skeleton/modules/") for m in mounts))
+    self.assertEqual(client.containers.run.call_args.kwargs["environment"]["UB_REQUIRED_MODULES"], "base")
     self.assertTrue((self.user / "modules/spaceTW/spaceTW.db").exists())
 
   def test_revoked_session_does_not_launch_or_request_codes(self):
@@ -319,6 +331,99 @@ class LifecycleTests(unittest.TestCase):
     self.assertEqual(error.exception.status_code, 409)
     launch.assert_not_called()
     self.assertTrue(orchestrator.get_settings(5, "Bearer test")["needs_registration"])
+
+  def test_missing_container_cannot_be_created_from_settings_or_restart(self):
+    before = files_in(self.user)
+    with patch.object(orchestrator, "find_worker", return_value=None), patch.object(
+      orchestrator, "launch_worker",
+    ) as launch:
+      for action in (
+        lambda: orchestrator.apply_settings(5, orchestrator.SettingsRequest(), "Bearer test"),
+        lambda: orchestrator.restart_user(5, "Bearer test"),
+      ):
+        with self.assertRaises(HTTPException) as error:
+          action()
+        self.assertEqual(error.exception.status_code, 409)
+      launch.assert_not_called()
+    self.assertEqual(files_in(self.user), before)
+    self.assertIsNone(self.inventory.get_user(5))
+
+  def test_running_worker_is_not_interrupted_by_restore(self):
+    with patch.object(orchestrator, "check_saved_session") as verify, patch.object(
+      orchestrator, "restore_modules",
+    ) as restore:
+      self.assertEqual(orchestrator.start_user(5, "Bearer test")["status"], "running")
+      verify.assert_not_called()
+      restore.assert_not_called()
+      self.worker.stop.assert_not_called()
+
+  def test_restore_with_no_saved_modules_installs_base(self):
+    shutil.rmtree(self.user / "modules")
+    self.worker.status = "exited"
+    with patch.object(orchestrator, "check_saved_session"), patch.object(
+      orchestrator, "start_prepared_worker",
+    ) as launch:
+      orchestrator.start_user(5, "Bearer test")
+    launch.assert_called_once_with(5, ["base"])
+    self.assertEqual(list(self.inventory.installed(5)), ["base"])
+
+  def test_restore_keeps_module_without_catalog_source(self):
+    shutil.rmtree(self.catalog / "spaceTW")
+    self.worker.status = "exited"
+    before = files_in(self.user / "modules/spaceTW")
+    with patch.object(orchestrator, "check_saved_session"), patch.object(
+      orchestrator, "start_prepared_worker",
+    ):
+      orchestrator.start_user(5, "Bearer test")
+      orchestrator.apply_settings(5, orchestrator.SettingsRequest(), "Bearer test")
+    self.assertEqual(files_in(self.user / "modules/spaceTW"), before)
+    modules = {m["id"]: m for m in orchestrator.get_settings(5, "Bearer test")["modules"]}
+    self.assertTrue(modules["spaceTW"]["enabled"])
+    self.assertTrue(modules["spaceTW"]["source_error"])
+
+  def test_start_failure_after_registration_keeps_new_session_for_retry(self):
+    candidate = self.user / ".auth/login.session"
+    candidate.parent.mkdir()
+    candidate.write_bytes(b"NEW")
+    with patch.object(orchestrator, "load_settings", return_value=SimpleNamespace(api_id=2, api_hash="new")), patch.object(
+      orchestrator, "start_prepared_worker", side_effect=RuntimeError("Docker unavailable"),
+    ):
+      result = orchestrator.save_session(5, orchestrator.SessionRequest(), "Bearer test")
+    self.assertTrue(result["startup_error"])
+    self.assertEqual((self.user / "data/session.session").read_bytes(), b"NEW")
+
+  def test_restore_rejects_revoked_session_before_modifying_modules(self):
+    self.worker.status = "exited"
+    before = files_in(self.user)
+    with patch.object(orchestrator, "verify_session", new_callable=AsyncMock,
+                      side_effect=SessionRequiredError("Создайте новую сессию")), patch.object(
+      orchestrator, "start_prepared_worker",
+    ) as start:
+      with self.assertRaises(HTTPException) as error:
+        orchestrator.start_user(5, "Bearer test")
+    self.assertEqual(error.exception.status_code, 409)
+    self.assertEqual(files_in(self.user), before)
+    start.assert_not_called()
+
+  def test_telegram_connection_failure_does_not_report_revoked_session(self):
+    self.worker.status = "exited"
+    with patch.object(orchestrator, "verify_session", new_callable=AsyncMock,
+                      side_effect=ConnectionError("offline")), patch.object(
+      orchestrator, "start_prepared_worker",
+    ) as start:
+      with self.assertRaises(HTTPException) as error:
+        orchestrator.start_user(5, "Bearer test")
+    self.assertEqual(error.exception.status_code, 503)
+    self.assertFalse(orchestrator.user_status(5, "Bearer test")["needs_registration"])
+    start.assert_not_called()
+
+  def test_settings_start_cannot_recreate_a_disappeared_container(self):
+    with patch.object(orchestrator, "find_worker", return_value=None), patch.object(
+      orchestrator, "launch_worker",
+    ) as launch:
+      with self.assertRaises(HTTPException):
+        orchestrator.start_prepared_worker(5, ["base"], create=False)
+      launch.assert_not_called()
 
 
 @unittest.skipUnless(shutil.which("bash"), "Bash required")

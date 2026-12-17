@@ -23,7 +23,7 @@ from .module_notifications import send_update_notifications
 from .module_sources import module_revision, snapshot_module
 from .session_files import SessionRequiredError, replace_session, verify_session
 from .settings import load_settings
-from .user_modules import apply_modules, module_state
+from .user_modules import apply_modules, module_state, saved_modules
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ub.orchestrator")
@@ -48,7 +48,7 @@ _request_generation: ContextVar[tuple[int, int] | None] = ContextVar("user_reque
 @app.middleware("http")
 async def capture_user_generation(request: Request, call_next):
   """Stamp mutations before body parsing/thread-pool queues, not after a deletion."""
-  match = re.fullmatch(r"/users/([1-9][0-9]*)/(session|settings|restart)", request.url.path)
+  match = re.fullmatch(r"/users/([1-9][0-9]*)/(session|start|settings|restart)", request.url.path)
   value = None
   if request.method == "POST" and match:
     user_id = int(match[1])
@@ -102,7 +102,7 @@ def registered_user_path(telegram_id: int) -> Path:
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
   if not is_registered(user_path):
-    raise HTTPException(status_code=404, detail="Сохранённой сессии нет. Откройте «Регистрация».")
+    raise HTTPException(status_code=404, detail="Сохранённой сессии нет. Откройте «Мой userbot» и создайте сессию.")
   inventory.ensure_user(telegram_id)
   return user_path
 
@@ -123,19 +123,43 @@ def fix_permissions(user_path: Path) -> None:
 def prepare_module_sources(telegram_id: int, selected: list[str], force: bool = False) -> dict:
   user_path = user_path_for(telegram_id)
   enabled = inventory.installed(telegram_id)
+  available = {module["id"] for module in list_modules(catalog_dir)}
   return {
     name: snapshot_module(catalog_dir / name) for name in selected
-    if force or name not in enabled or not (user_path / "modules" / name / "__init__.py").is_file()
+    if name in available and (
+      force or name not in enabled or not (user_path / "modules" / name / "__init__.py").is_file()
+    )
   }
 
 
 def install_modules(telegram_id: int, selected: list[str], sources: dict, force: bool = False) -> None:
   user_path = user_path_for(telegram_id)
+  installed = inventory.installed(telegram_id)
   apply_modules(
-    catalog_dir, user_path, selected, inventory.installed(telegram_id), sources=sources, force=force,
+    catalog_dir, user_path, selected, installed, sources=sources, force=force,
   )
   fix_permissions(user_path)
-  inventory.record(telegram_id, selected, {name: source.commit for name, source in sources.items()})
+  revisions = {name: "restored" for name in selected if name not in installed}
+  revisions.update({name: source.commit for name, source in sources.items()})
+  inventory.record(telegram_id, selected, revisions)
+
+
+def restore_modules(telegram_id: int) -> list[str]:
+  """Recover selection from disk without replacing saved module code or data."""
+  user_path = user_path_for(telegram_id)
+  (user_path / "modules").mkdir(parents=True, exist_ok=True)
+  selected = saved_modules(user_path)
+  sources = {}
+  if "base" not in selected:
+    selected.insert(0, "base")
+    sources["base"] = snapshot_module(catalog_dir / "base")
+  apply_modules(catalog_dir, user_path, selected, [], sources=sources)
+  fix_permissions(user_path)
+  installed = inventory.installed(telegram_id)
+  revisions = {name: "restored" for name in selected if name not in installed}
+  revisions.update({name: source.commit for name, source in sources.items()})
+  inventory.record(telegram_id, selected, revisions)
+  return selected
 
 
 def check_saved_session(telegram_id: int) -> None:
@@ -193,19 +217,13 @@ def launch_worker(telegram_id: int, modules: list[str]):
       "PYTHONUNBUFFERED": "1",
       "PYTHONDONTWRITEBYTECODE": "1",
       "UB_NONINTERACTIVE": "1",
-      "UB_REQUIRED_MODULES": ",".join(modules),
+      "UB_REQUIRED_MODULES": "base",
       "UB_READY_FILE": "/tmp/ub-ready",
     },
     mounts=[
-      # Hide all saved modules; expose only the selected ones as nested mounts.
       Mount(target="/app/skeleton", source=host_skeleton_dir, type="bind", read_only=True),
       Mount(target="/app/skeleton/data", source=str(host_user_dir / "data"), type="bind"),
-      Mount(target="/app/skeleton/modules", source="", type="tmpfs", tmpfs_size=1024 * 1024, tmpfs_mode=0o755),
-      *[
-        Mount(
-          target=f"/app/skeleton/modules/{name}", source=str(host_user_dir / "modules" / name), type="bind",
-        ) for name in modules
-      ],
+      Mount(target="/app/skeleton/modules", source=str(host_user_dir / "modules"), type="bind"),
     ],
     labels={"ub.managed": "true", "ub.telegram_id": str(telegram_id)},
     restart_policy={"Name": "unless-stopped"},
@@ -220,6 +238,26 @@ def launch_worker(telegram_id: int, modules: list[str]):
   inventory.set_user(telegram_id, "starting")
   logger.info("Started worker %s for Telegram user %s", worker.name, telegram_id)
   return worker
+
+
+def start_prepared_worker(telegram_id: int, modules: list[str], create: bool = True):
+  worker = find_worker(telegram_id)
+  if worker is None and not create:
+    raise HTTPException(status_code=409, detail="Контейнера нет. Откройте «Мой userbot» и запустите его.")
+  if worker is not None:
+    worker.reload()
+    mounts = worker.attrs.get("Mounts", [])
+    whole_folder = any(
+      mount.get("Destination") == "/app/skeleton/modules" and mount.get("Type") == "bind"
+      for mount in mounts
+    )
+    nested = any(mount.get("Destination", "").startswith("/app/skeleton/modules/") for mount in mounts)
+    if whole_folder and not nested:
+      worker.start()
+      inventory.set_user(telegram_id, "starting")
+      return worker
+    # One-time migration of existing containers with per-module mounts.
+  return launch_worker(telegram_id, modules)
 
 
 def worker_status(telegram_id: int) -> dict:
@@ -345,7 +383,31 @@ def save_session(telegram_id: int, request: SessionRequest, authorization: str |
     replace_session(user_path, candidate, config)
     fix_permissions(user_path)
     inventory.set_user(telegram_id, "stopped")
-    return {"status": "session_saved"}
+    try:
+      selected = restore_modules(telegram_id)
+      start_prepared_worker(telegram_id, selected)
+    except Exception:
+      logger.exception("Session saved but worker start failed for %s", telegram_id)
+      inventory.set_user(telegram_id, "error", "Сессия сохранена, но userbot не удалось запустить")
+      return {"status": "session_saved", "startup_error": True}
+    return {"status": "session_saved", "worker": worker_status(telegram_id)}
+
+
+@app.post("/users/{telegram_id}/start")
+def start_user(telegram_id: int, authorization: str | None = Header(default=None)) -> dict:
+  require_token(authorization)
+  with user_operation(telegram_id):
+    status = worker_status(telegram_id)
+    if status["status"] in ("running", "restarting", "paused"):
+      return status  # Do not open the active worker's SQLite session a second time.
+    registered_user_path(telegram_id)
+    check_saved_session(telegram_id)
+    try:
+      selected = restore_modules(telegram_id)
+    except ValueError as exc:
+      raise HTTPException(status_code=400, detail=str(exc)) from exc
+    start_prepared_worker(telegram_id, selected)
+    return worker_status(telegram_id)
 
 
 @app.delete("/users/{telegram_id}")
@@ -362,7 +424,13 @@ def delete_user(telegram_id: int, authorization: str | None = Header(default=Non
 @app.get("/users/{telegram_id}/status")
 def user_status(telegram_id: int, authorization: str | None = Header(default=None)) -> dict:
   require_token(authorization)
-  return {**worker_status(telegram_id), "modules": list(inventory.installed(telegram_id))}
+  user_path = user_path_for(telegram_id)
+  account = inventory.get_user(telegram_id) or {}
+  return {
+    **worker_status(telegram_id), "modules": saved_modules(user_path),
+    "session_available": is_registered(user_path),
+    "needs_registration": account.get("status") == "session_invalid",
+  }
 
 
 @app.get("/users/{telegram_id}/settings")
@@ -393,51 +461,32 @@ def apply_settings(
   require_token(authorization)
 
   with user_operation(telegram_id):
+    if find_worker(telegram_id) is None:
+      raise HTTPException(status_code=409, detail="Контейнера нет. Откройте «Мой userbot» и запустите его.")
     user_path = registered_user_path(telegram_id)
     try:
-      enabled = list(inventory.installed(telegram_id))
+      enabled = saved_modules(user_path)
       desired = [item.id for item in request.modules] if request.modules is not None else enabled
-      selected = validate_selection(catalog_dir, desired)
-      sources = prepare_module_sources(telegram_id, selected)
-      modules_changed = bool(sources) or set(enabled) != set(selected)
-      device_changed = False
+      selected = validate_selection(catalog_dir, desired, enabled)
+      sources = prepare_module_sources(telegram_id, selected, force=True)
       profile, language = None, None
       if request.device is not None or request.language is not None:
         current = current_device(user_path)
         profile = request.device or current["profile"]
         language = request.language or current["language"]
-        config = json.loads((user_path / "data" / "config.json").read_text(encoding="utf-8"))
-        device_changed = config.get("device") != device_config(profile, language)
+        device_config(profile, language)
     except ValueError as exc:
       raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    changed = modules_changed or device_changed
-    if changed:
-      stop_worker(telegram_id)
-      if device_changed:
-        write_device(user_path, profile, language)
-      if modules_changed:
-        install_modules(telegram_id, selected, sources)
-      else:
-        fix_permissions(user_path)
-      check_saved_session(telegram_id)
-      launch_worker(telegram_id, selected)
-    return {"changed": changed, "modules": selected, "worker": worker_status(telegram_id)}
+    stop_worker(telegram_id)
+    if profile is not None:
+      write_device(user_path, profile, language)
+    check_saved_session(telegram_id)
+    install_modules(telegram_id, selected, sources, force=True)
+    start_prepared_worker(telegram_id, selected, create=False)
+    return {"changed": True, "modules": selected, "worker": worker_status(telegram_id)}
 
 
 @app.post("/users/{telegram_id}/restart")
 def restart_user(telegram_id: int, authorization: str | None = Header(default=None)) -> dict:
-  require_token(authorization)
-
-  with user_operation(telegram_id):
-    registered_user_path(telegram_id)
-    try:
-      selected = validate_selection(catalog_dir, list(inventory.installed(telegram_id)))
-      sources = prepare_module_sources(telegram_id, selected, force=True)
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-    stop_worker(telegram_id)
-    install_modules(telegram_id, selected, sources, force=True)
-    check_saved_session(telegram_id)
-    launch_worker(telegram_id, selected)
-    return worker_status(telegram_id)
+  return apply_settings(telegram_id, SettingsRequest(), authorization)["worker"]

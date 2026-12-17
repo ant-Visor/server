@@ -10,6 +10,10 @@ from .module_sources import ModuleSource, is_module_code
 LEGACY_PARKED_DIR = ".disabled"
 
 
+def saved_modules(user_path: Path) -> list[str]:
+  return [module["id"] for module in list_modules(user_path / "modules")]
+
+
 def module_state(catalog_dir: Path, installed: Collection[str]) -> list[dict]:
   """Every catalog module with whether the user has it connected."""
   enabled = set(installed)
@@ -21,6 +25,8 @@ def module_state(catalog_dir: Path, installed: Collection[str]) -> list[dict]:
       "required": module["required"],
       "enabled": module_id in enabled,
     })
+  for module_id in sorted(enabled - {module["id"] for module in state}):
+    state.append({"id": module_id, "required": module_id == "base", "enabled": True})
   return state
 
 
@@ -72,11 +78,14 @@ def apply_modules(
   `base` is always kept. Deselected modules are deleted from the user's folder with their data.
   Returns True if anything changed.
   """
-  targets = validate_selection(catalog_dir, desired)
-  enabled = set(installed)
+  saved = saved_modules(user_path)
+  targets = validate_selection(catalog_dir, desired, saved)
+  enabled = set(installed) | set(saved)
 
   changed = False
   for module_id in targets:
+    if sources is not None and module_id not in sources:
+      continue  # Restored module without a source: retain its existing code and data.
     if not force and module_id in enabled and (user_path / "modules" / module_id / "__init__.py").is_file():
       continue
     _install(catalog_dir, user_path, module_id, sources[module_id] if sources is not None else None)

@@ -2,7 +2,7 @@
 
 [Русский](README.md)
 
-Multi-user userbot server. Registration creates a Telegram session with a chosen device and language. Settings selects modules and starts a dedicated Docker container (worker) running `skeleton`.
+Multi-user userbot server. “Мой userbot” (My userbot) shows status and creates/starts the user's Docker worker with a saved session or after a new login. Settings manages modules, device and language and restarts an existing container.
 
 Compose services:
 
@@ -95,13 +95,19 @@ git pull --ff-only
 docker compose up -d --build --force-recreate --no-deps web bot orchestrator
 ```
 
-The `user_modules` table is created automatically and the old `users.modules_json` column is dropped. JSON records are not imported. Delete old test users using `del-user.sh`, then test Settings with a saved session or Registration with a new login.
+The `user_modules` table is created automatically and the old `users.modules_json` column is dropped. JSON records are not imported. After `del-user.sh`, restore from My userbot.
+
+For this update, run `git pull --ff-only` and `docker compose restart web bot orchestrator` after pending logins finish (restarting web discards them). Send a new `/start` for the renamed button. Existing workers with per-module mounts are recreated once on their next settings application or launch; subsequent changes stop/start the same container with a whole-folder modules mount.
 
 When switching from the versioned catalog, update server and the base/spaceTW repositories together: `__init__.py` must now live directly in `modules/<id>/`. Existing per-user directories are already flat and need no data migration. The old `data/installed-modules.json` is no longer used.
 
-## Registration, device and language
+## My userbot: status, restore and registration
 
-Registration always creates a new session, even if the existing session works. It does not select/install modules or launch a worker. Existing files remain until authorization succeeds. The server checks that the Telegram account matches the Mini App user, stops the worker and replaces the session and chosen device. Existing module selection and data are preserved. Launch from Settings afterwards.
+The page shows Docker status and worker readiness (`running` alone is not readiness; `healthy` confirms startup). Opening the page does not launch a worker or restore database records.
+
+“Запустить с сохранённой сессией” (Start with saved session) is offered when the container is absent/stopped and session/config files exist. The server checks authorization and account identity, recovers all module folders containing `__init__.py`, installs missing `base` and creates/starts the worker. Existing code and data are preserved, including modules no longer present in the catalog. A revoked session requires a new login; a connection failure does not mean revocation. Starting an already running worker does not interrupt it.
+
+“Создать новую сессию” (Create new session) always performs a new login. Existing files remain until authorization succeeds. After checking the Telegram account against the Mini App user, the server stops the worker, replaces the session/device configuration, recovers modules from disk (with mandatory `base`) and immediately creates/starts the worker. If startup fails after saving the session, retry using the saved-session button without another login.
 
 On the phone-number page the user picks a device type (Userbot by default, PC, laptop, iPhone, Android, tablet), a model and a language (`ru` by default, `en`). The catalog of 39 devices with consistent values (model, OS version, app version) lives in `app/device_profiles.py`.
 
@@ -109,15 +115,15 @@ The choice is saved in `users/<id>/data/config.json` (`device` block) and `skele
 
 ## Settings
 
-`/start` sends Registration and Settings buttons. Settings is available when session and API configuration files exist, even if the SQLite user record was deleted: the user selects modules again, and applying settings or launching recreates the record. Viewing the page alone does not recreate it. Without saved session files the page offers Registration. Before launch, the saved session is checked without requesting a code; a revoked session requires a new login. The page offers:
+`/start` sends My userbot and Settings buttons. Settings requires an existing container; otherwise the page points to My userbot. The page offers:
 
-- change device and language (values are written to `data/config.json`, the container is recreated, the session is kept);
-- "Перезапустить" (Restart), with the hint "Обновление модулей из источника": always recopy all connected module code, even if commits match, then start the container;
-- modules: connect new modules from `modules/` and delete unneeded ones. Saving settings does not update already connected modules. A deselected module is deleted from the user's folder together with its data, after a confirmation on the page. `base` cannot be removed.
+- module selection first, with mandatory `base`;
+- device/model and language below, written to `data/config.json` without creating a session;
+- one “Применить и перезапустить” (Apply and restart) button: always refresh selected code from available sources and restart, even without changes. Deselection deletes the entire module folder and data after confirmation. A restored module without a catalog source retains its code until deselected.
 
 To temporarily switch a module off or reload it, use `.unload <name>` and `.load <name>` in Telegram. `.load` reloads the user's copy; it does not fetch code from the shared catalog or Git.
 
-Restart uses the saved selection: stop worker → replace code and set uid 10001 permissions → record commits → check saved session → start worker. Databases, configuration, state and the Telegram session are preserved. Previously unloaded selected modules load again on startup. The page waits for worker readiness and reports success, failure or a still-pending startup.
+Apply and restart: prepare sources → stop worker → save device → check session → refresh selected code and delete deselected folders → set uid 10001 permissions and record commits → start the same worker. Remaining module data and the Telegram session are preserved. Unloaded modules load again on startup. The page waits for readiness and reports the result.
 
 If copying or permissions fail, new commits are not recorded and the worker stays stopped. Fix the problem and press Restart again. A plain `docker restart` does not refresh files.
 
@@ -129,11 +135,11 @@ users/<telegram_id>/modules/<id>/    module source and its data (config, state, 
 state/control.sqlite3               users + user_modules (path set by CONTROL_DB)
 ```
 
-A worker sees its own `data/` and only selected modules: an empty tmpfs covers `skeleton/modules/`, then individual selected module directories are mounted inside. Other saved modules are invisible to the loader. Installation reads `.py` files from a specific committed revision in the local `modules/<id>/` repository, excluding `tests/`, hidden directories and `__pycache__/`. Code and recorded commits therefore agree even during a concurrent `git pull`. Uncommitted changes and untracked source files are not deployed. Each repository needs a commit containing a root `__init__.py`.
+A worker sees its own `data/` and the whole `users/<id>/modules/` directory mounted at `/app/skeleton/modules`, just like local development. Adding/removing modules changes folder contents, not container mounts. Installation reads `.py` files from a specific committed revision in the local `modules/<id>/` repository, excluding `tests/`, hidden directories and `__pycache__/`. Code and recorded commits therefore agree even during a concurrent `git pull`. Uncommitted changes and untracked source files are not deployed. Each repository needs a commit containing a root `__init__.py`.
 
 SQLite has two tables: `users` stores user status; `user_modules` stores `user_id`, `module_id`, `installed_commit` and `notified_commit`. A module row means a selected checkbox. Settings, restart and notifications use these tables, updated transactionally. A commit identifies installed files; process readiness is reported separately.
 
-`module-inventory.json`, `module-notifications.json`, `enabled-modules.json` and `installed-modules.json` are no longer used. Module selections are not restored from them or inferred from saved directories.
+`module-inventory.json`, `module-notifications.json`, `enabled-modules.json` and `installed-modules.json` are not used. My userbot recovers selection from saved module folders. Unknown installed revisions after database deletion are marked `restored`, not falsely assigned the current source commit. A later source refresh records the actual installed commit.
 
 Only the shared source and current user copies are kept; there is no separate old-release archive. Changes to Python dependencies still require updating and rebuilding the worker image.
 
@@ -149,7 +155,7 @@ The script calls the running web service's internal API with `ORCHESTRATOR_TOKEN
 
 Web, orchestrator, the bot and other users' workers remain running; other users' registrations continue. Web and orchestrator must be running for this command. Use the API rather than deleting SQLite rows directly.
 
-**The saved session, configuration and module data in `users/123456789/` are preserved.** Only the temporary unfinished login under `.auth/` is removed. On return, the user opens Settings, selects modules and presses Apply. A valid saved session is reused without registration. Selected modules receive current code and their saved data. Unselected saved directories remain on disk but are not mounted. `base` is required. A revoked session can be replaced through Registration.
+**The saved session, configuration and module data in `users/123456789/` are preserved.** Only unfinished login data under `.auth/` is removed. On return, open My userbot and start with the saved session. All saved module folders are restored to inventory with their existing code and data; missing `base` is installed automatically. A revoked session can be replaced on the same page.
 
 This does not revoke the session in Telegram or delete the auxiliary bot in BotFather. Unchecking a module in Settings still deletes that module and its data after confirmation.
 
@@ -166,12 +172,12 @@ cd .. && rm -rf server
 cp -a ../backup/users ../backup/state . && cp ../backup/.env .
 ```
 
-With a valid saved session, no new login is required: launch from Settings.
+With a valid saved session, no new login is required: launch from My userbot.
 
 ## Move to another server
 
 1. Install server and TLS on the new host; set new `WEBAPP_URL`, `HOST_USERS_DIR`, `HOST_SKELETON_DIR` in `.env`.
-2. To move users, copy `users/` and `state/`, but **stop workers and control services on the old server first** for a consistent copy. One session on two servers causes `AUTH_KEY_DUPLICATED`. On the new server, launch from Settings using the saved session.
+2. To move users, copy `users/` and `state/`, but **stop workers and control services on the old server first** for a consistent copy. One session on two servers causes `AUTH_KEY_DUPLICATED`. On the new server, launch from My userbot using the saved session.
 3. Update the Mini App URL in BotFather if it was set.
 
 ## Local run without the control plane

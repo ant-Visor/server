@@ -27,14 +27,14 @@ async def verify_session(user_path: Path, user_id: int) -> None:
     client = TelegramClient(str(data / "session"), api_id, api_hash, connection_retries=1, **options)
     await client.connect()
     if not await client.is_user_authorized():
-      raise SessionRequiredError("Сессия недействительна. Откройте «Регистрация» и создайте новую.")
+      raise SessionRequiredError("Сессия недействительна. Откройте «Мой userbot» и создайте новую.")
     me = await client.get_me()
     if me is None or me.id != user_id:
       raise SessionRequiredError("Сессия принадлежит другому аккаунту. Пройдите регистрацию заново.")
   except (UnauthorizedError, sqlite3.DatabaseError, KeyError, ValueError) as exc:
     if isinstance(exc, SessionRequiredError):
       raise
-    raise SessionRequiredError("Сохранённая сессия или её настройки недействительны. Откройте «Регистрация».") from exc
+    raise SessionRequiredError("Сохранённая сессия или её настройки недействительны. Откройте «Мой userbot».") from exc
   finally:
     if client is not None:
       await client.disconnect()
